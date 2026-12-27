@@ -1,0 +1,148 @@
+{
+ "slug": "have-new-idea",
+ "title": "I have a new idea",
+ "goal": "<pasted_content id=\"b367\">\nI have a new idea:\nI want to 100% redsign this game sort of:\ninstead of being a backrooms game, I want it mroe like resident evil.. so there's a virus, crazy things and killing things.. there's grotquse mosnters, etc etc\n\nYou get the idea. I want that\n\nWe can keep same rendierng but we have to comepltey change up the gameplay and the intro and some ohter htings...\n\nit wont be 100% a stealth game, whoever you may evade enemsei if needed.\n\nand yes, there's ways to kil lthese things. so thsi will be a horror survivial game and be a bit more aciotn orintetated\n</pasted_content id=\"b367\">\n\nNOTE: you will need to change the root repo folder's name, and cahgne thigns on the github remote rpepo and reband a lot of this\n\n\nstill a horror game, you can bscialyl reuse a lot of thigns, such as rendering\n\nAnd yes: this game should be super gory.",
+ "status": "done",
+ "created": 1798368257.748553,
+ "source": "prompt",
+ "next_id": 11,
+ "steps": [
+  {
+   "id": 1,
+   "text": "New renderer: src/gpu.rs, src/mesh.rs, src/texture.rs",
+   "state": "done",
+   "draft": false,
+   "checks": {
+    "files": [
+     "src/gpu.rs",
+     "src/mesh.rs",
+     "src/texture.rs"
+    ]
+   },
+   "result": null
+  },
+  {
+   "id": 2,
+   "text": "Levels and props: src/level.rs, src/scene.rs",
+   "state": "done",
+   "draft": false,
+   "checks": {
+    "files": [
+     "src/level.rs",
+     "src/scene.rs"
+    ]
+   },
+   "result": null
+  },
+  {
+   "id": 3,
+   "text": "Monsters: src/body.rs, src/enemy.rs",
+   "state": "done",
+   "draft": false,
+   "checks": {
+    "files": [
+     "src/body.rs",
+     "src/enemy.rs"
+    ]
+   },
+   "result": null
+  },
+  {
+   "id": 4,
+   "text": "Combat, Grafts, gore: src/combat.rs, src/gore.rs",
+   "state": "done",
+   "draft": false,
+   "checks": {
+    "files": [
+     "src/combat.rs",
+     "src/gore.rs"
+    ]
+   },
+   "result": null
+  },
+  {
+   "id": 5,
+   "text": "Inventory and saving: src/inventory.rs, src/save.rs",
+   "state": "done",
+   "draft": false,
+   "checks": {
+    "files": [
+     "src/inventory.rs",
+     "src/save.rs"
+    ]
+   },
+   "result": null
+  },
+  {
+   "id": 6,
+   "text": "Story and choices: src/story.rs",
+   "state": "done",
+   "draft": false,
+   "checks": {
+    "files": [
+     "src/story.rs"
+    ]
+   },
+   "result": null
+  },
+  {
+   "id": 7,
+   "text": "Six chapters: src/campaign.rs",
+   "state": "done",
+   "draft": false,
+   "checks": {
+    "files": [
+     "src/campaign.rs"
+    ]
+   },
+   "result": null
+  },
+  {
+   "id": 8,
+   "text": "Menus, HUD and sound: src/app.rs, src/synth.rs",
+   "state": "done",
+   "draft": false,
+   "checks": {
+    "files": [
+     "src/app.rs",
+     "src/synth.rs"
+    ]
+   },
+   "result": null
+  },
+  {
+   "id": 9,
+   "text": "Tests pass: tests/game.rs",
+   "state": "done",
+   "draft": false,
+   "checks": {
+    "files": [
+     "tests/game.rs"
+    ]
+   },
+   "result": null
+  },
+  {
+   "id": 10,
+   "text": "README, GitHub and folder rename",
+   "state": "done",
+   "draft": false,
+   "checks": {},
+   "result": null
+  }
+ ],
+ "notes": [],
+ "log": [
+  {
+   "at": 1798369482.3947022,
+   "text": "prompt: NOTE: YOU MUST ocmeptle all tasks without stopping! only stop with you have geuine design quesitons"
+  },
+  {
+   "at": 1798370829.8957398,
+   "text": "prompt: <task-notification> <task-id>bwmmn2va8</task-id> <tool-use-id>toolu_01WcFwtRiarVzN9iiczXjuw6</tool-use-id> <output-file>/private/tmp/claude-"
+  }
+ ],
+ "touched": [],
+ "start_head": "69d9fb4b0824f5227ef144a70862b5b31f6239c1",
+ "updated": 1798372740.2010381
+}
