@@ -12,7 +12,7 @@ pub const FOV_OPTIONS: [f32; 4] = [55.0, 65.0, 75.0, 85.0];
 pub const SENS_DEFAULT: f32 = 0.0022;
 pub const SENS_MIN: f32 = 0.0008;
 pub const SENS_MAX: f32 = 0.0050;
-pub const TRACKS: [&str; 4] = ["OFF", "LIMINAL DREAD", "DECAYING TAPE LOOP", "SUB-BASEMENT"];
+pub const TRACKS: [&str; 4] = ["OFF", "THE HUM BENEATH", "BOWED DARK", "HOLLOW CHOIR"];
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -103,6 +103,13 @@ pub struct Save {
     pub has_played: bool,
     pub intro_completed: bool,
     pub best_escape_secs: Option<f32>,
+    /// The level a continued game starts at.
+    pub chapter: usize,
+    /// One bit per note found in this playthrough.
+    pub notes: u32,
+    pub deaths: u32,
+    /// Seconds spent in the levels already cleared.
+    pub campaign_secs: f32,
     pub settings: Settings,
 }
 
@@ -138,6 +145,7 @@ impl Store {
             Err(e) => store.error = Some(format!("Cannot read save file: {e}")),
         }
         store.data.settings.sanitize();
+        store.data.chapter = store.data.chapter.min(crate::campaign::CHAPTERS.len() - 1);
         store
     }
 

@@ -6,25 +6,6 @@ use std::collections::BinaryHeap;
 pub const CELL: f32 = 4.0;
 pub const WALL_H: f32 = 4.2;
 
-/// `#` wall, `.` floor, `P` player spawn, `E` entity spawn, `L` pillar, `X` exit door.
-pub const GRID: [&str; 15] = [
-    "###############",
-    "#P..#.....#..X#",
-    "#.#.#.###.#.#.#",
-    "#.#...#...#.#.#",
-    "#.#####.###.#.#",
-    "#.....#.....#.#",
-    "###.#.#####.#.#",
-    "#...#..L..#...#",
-    "#.###.....###.#",
-    "#.#...#.#...#.#",
-    "#.#.###.###.#.#",
-    "#.#...#...#...#",
-    "#.###.###.###.#",
-    "#.....#......E#",
-    "###############",
-];
-
 pub type Point = (f32, f32);
 type Cell = (i32, i32);
 
@@ -34,7 +15,23 @@ pub struct Aabb {
     pub max: Point,
 }
 
+/// Something on the floor the player can use.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Item {
+    Objective,
+    Battery,
+    Bottle,
+    Note,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct Placed {
+    pub kind: Item,
+    pub pos: Point,
+}
+
 pub struct Level {
+    pub items: Vec<Placed>,
     pub cols: i32,
     pub rows: i32,
     cells: Vec<u8>,
@@ -45,9 +42,10 @@ pub struct Level {
     pub exit: Point,
 }
 
+/// The first chapter's floorplan.
 impl Default for Level {
     fn default() -> Self {
-        Self::new(&GRID)
+        Self::new(crate::campaign::CHAPTERS[0].grid)
     }
 }
 
@@ -56,6 +54,7 @@ impl Level {
         let rows = grid.len() as i32;
         let cols = grid[0].len() as i32;
         let mut level = Level {
+            items: Vec::new(),
             cols,
             rows,
             cells: grid.iter().flat_map(|r| r.bytes()).collect(),
@@ -86,6 +85,15 @@ impl Level {
                     b'P' => level.player_spawn = (x, z),
                     b'E' => level.entity_spawn = (x, z),
                     b'X' => level.exit = (x, z),
+                    b'o' | b'b' | b'c' | b'n' => level.items.push(Placed {
+                        kind: match ch {
+                            b'o' => Item::Objective,
+                            b'b' => Item::Battery,
+                            b'c' => Item::Bottle,
+                            _ => Item::Note,
+                        },
+                        pos: (x, z),
+                    }),
                     _ => {}
                 }
             }
@@ -173,6 +181,43 @@ impl Level {
             }
             true
         })
+    }
+
+    /// The way to look from `at` so the view is down a passage, not at a wall.
+    pub fn open_heading(&self, at: Point) -> f32 {
+        let (c, r) = self.world_to_cell(at);
+        let run = |(dc, dr): (i32, i32)| {
+            (1..6)
+                .take_while(|&i| self.walkable(c + dc * i, r + dr * i))
+                .count()
+        };
+        // East, south, west, north; the longest wins.
+        [(1, 0), (0, 1), (-1, 0), (0, -1)]
+            .into_iter()
+            .enumerate()
+            .max_by_key(|&(i, d)| (run(d), 4 - i))
+            .map_or(0.0, |(i, _)| (i as f32 + 1.0) * std::f32::consts::FRAC_PI_2)
+    }
+
+    /// Broken glass or standing water: every step carries.
+    pub fn noisy(&self, at: Point) -> bool {
+        let (c, r) = self.world_to_cell(at);
+        self.cell(c, r) == b'g'
+    }
+
+    /// Where something thrown from `from` along `yaw` comes down.
+    pub fn throw_target(&self, from: Point, yaw: f32) -> Point {
+        let dir = (yaw.sin(), -yaw.cos());
+        let mut last = from;
+        for step in 1..=28 {
+            let d = step as f32 * 0.5;
+            let at = (from.0 + dir.0 * d, from.1 + dir.1 * d);
+            if !self.line_of_sight(from, at) {
+                break;
+            }
+            last = at;
+        }
+        last
     }
 
     pub fn walkable(&self, c: i32, r: i32) -> bool {
@@ -278,6 +323,7 @@ mod tests {
         assert!(l.line_of_sight(l.cell_to_world((1, 1)), l.cell_to_world((3, 1))));
         assert!(!l.line_of_sight(l.cell_to_world((3, 1)), l.cell_to_world((5, 1))));
         let pillar = l.cell_to_world((7, 7));
+        assert_eq!(l.cell(7, 7), b'L');
         // Grazing a pillar corner must not slip between samples.
         assert!(!l.line_of_sight(
             (pillar.0 - 1.0, pillar.1 + 0.43),

@@ -51,17 +51,32 @@ impl Canvas {
         }
     }
     pub fn rect(&mut self, x: i32, y: i32, w: i32, h: i32, c: u32) {
-        for yy in y.max(0)..y.saturating_add(h).min(self.h as i32) {
-            for xx in x.max(0)..x.saturating_add(w).min(self.w as i32) {
-                self.px[yy as usize * self.w + xx as usize] = c;
-            }
-        }
+        self.rows(x, y, w, h, |line| line.fill(c));
     }
     pub fn rect_alpha(&mut self, x: i32, y: i32, w: i32, h: i32, c: u32, a: f32) {
-        for yy in y.max(0)..y.saturating_add(h).min(self.h as i32) {
-            for xx in x.max(0)..x.saturating_add(w).min(self.w as i32) {
-                self.blend(xx, yy, c, a);
+        // Whole-screen washes are common, so blend two channels at a time.
+        let k = (a.clamp(0.0, 1.0) * 256.0) as u32;
+        let (rb, g) = ((c & 0xFF_00FF) * k, (c & 0x00_FF00) * k);
+        self.rows(x, y, w, h, |line| {
+            for p in line {
+                let under = 256 - k;
+                *p = ((((*p & 0xFF_00FF) * under + rb) >> 8) & 0xFF_00FF)
+                    | ((((*p & 0x00_FF00) * under + g) >> 8) & 0x00_FF00);
             }
+        });
+    }
+
+    /// Calls `f` with each visible row of a rectangle.
+    fn rows(&mut self, x: i32, y: i32, w: i32, h: i32, mut f: impl FnMut(&mut [u32])) {
+        let left = (x.max(0) as usize).min(self.w);
+        let right = (x.saturating_add(w).max(0) as usize).min(self.w);
+        let top = (y.max(0) as usize).min(self.h);
+        let bottom = (y.saturating_add(h).max(0) as usize).min(self.h);
+        if left >= right {
+            return;
+        }
+        for yy in top..bottom {
+            f(&mut self.px[yy * self.w + left..yy * self.w + right]);
         }
     }
     pub fn frame(&mut self, x: i32, y: i32, w: i32, h: i32, c: u32) {

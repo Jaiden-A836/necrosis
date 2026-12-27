@@ -2,6 +2,7 @@
 
 pub mod app;
 pub mod audio;
+pub mod campaign;
 pub mod entity;
 pub mod gfx;
 pub mod level;

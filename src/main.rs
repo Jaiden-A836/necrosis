@@ -98,7 +98,7 @@ fn screenshot(args: &Args, path: &str) -> Result<(), String> {
 }
 
 /// Starts the output stream. The stream stops when the returned handle is dropped.
-fn start_audio(app: &mut App) -> Result<cpal::Stream, String> {
+fn start_audio(app: &mut App, bank: Bank) -> Result<cpal::Stream, String> {
     use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
     let device = cpal::default_host()
         .default_output_device()
@@ -112,7 +112,7 @@ fn start_audio(app: &mut App) -> Result<cpal::Stream, String> {
     }
     let config: cpal::StreamConfig = config.into();
     let (channels, rate) = (usize::from(config.channels), config.sample_rate);
-    let mixer = Arc::new(Mutex::new(Mixer::new(Arc::new(Bank::synthesize()))));
+    let mixer = Arc::new(Mutex::new(Mixer::new(Arc::new(bank))));
     let shared = mixer.clone();
     let stream = device
         .build_output_stream(
@@ -154,14 +154,9 @@ fn play(args: &Args) -> Result<(), String> {
         None => Store::memory(),
     };
     let mut app = App::new(store, fastrand::u64(..));
-    let _stream = if args.no_audio {
-        None
-    } else {
-        // The game is fully playable without sound, so this is not fatal.
-        start_audio(&mut app)
-            .map_err(|e| eprintln!("warning: audio disabled: {e}"))
-            .ok()
-    };
+    // Sound takes a moment to synthesize; the window does not wait for it.
+    let mut pending = (!args.no_audio).then(|| std::thread::spawn(Bank::synthesize));
+    let mut stream = None;
 
     let mut window = open_window()?;
     let native = NativeWindow::new(&window);
@@ -177,6 +172,18 @@ fn play(args: &Args) -> Result<(), String> {
     while window.is_open() && !app.quit {
         let dt = last.elapsed().as_secs_f32().min(0.05);
         last = std::time::Instant::now();
+
+        if pending.as_ref().is_some_and(|p| p.is_finished()) {
+            // The game is fully playable without sound, so this is not fatal.
+            let started = pending
+                .take()
+                .map(|p| p.join().map_err(|_| "synthesis failed".to_string()));
+            stream = started.and_then(|bank| {
+                bank.and_then(|bank| start_audio(&mut app, bank))
+                    .map_err(|e| eprintln!("warning: audio disabled: {e}"))
+                    .ok()
+            });
+        }
 
         native.fit();
         let size = platform::canvas_size(native.size(&window));
@@ -239,6 +246,7 @@ fn play(args: &Args) -> Result<(), String> {
             .update_with_buffer(&canvas.px, canvas.w, canvas.h)
             .map_err(|e| format!("cannot draw: {e}"))?;
     }
+    drop(stream);
     app.store.write();
     match app.store.error {
         Some(e) => Err(e),

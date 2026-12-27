@@ -1,9 +1,9 @@
 //! Mixer and the adaptive sound director. Without a bank it only tracks state.
 
-use crate::entity::{Entity, State};
+use crate::entity::{Entity, Kind, State};
 use crate::level::Point;
 use crate::save::Settings;
-use crate::synth::{Bank, Clip, RATE};
+use crate::synth::{Bank, Clip, Surface, RATE};
 use std::f32::consts::FRAC_PI_4;
 use std::sync::{Arc, Mutex};
 
@@ -11,45 +11,52 @@ use std::sync::{Arc, Mutex};
 pub enum Mode {
     Silent,
     Menu,
+    /// The walk through the wood.
+    Woods,
     Game,
     Death,
-    Intro,
-    Home,
-    Snake,
+    Ending,
 }
 
+/// One-shot sounds. All but `Scare` index `Bank::sfx` in this order.
 #[derive(Clone, Copy, Debug)]
 pub enum Sfx {
     Click,
     Switch,
-    Scare,
     Heartbeat,
     PlayerBreath,
-    SnakeEat,
-    Glitch,
-    PcCrash,
     FlashlightClick,
+    Squelch,
+    Pickup,
+    Shatter,
+    Whisper,
+    Door,
+    Crash,
+    Gasp,
+    /// A random stinger.
+    Scare,
 }
+
+pub const SFX_CLIPS: usize = Sfx::Scare as usize;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum ClipId {
-    Sfx(u8),
-    Step(usize),
-    EntityStep(usize),
-    EntityClick(usize),
+    Sfx(usize),
+    Step(Surface, usize),
+    Stride(usize, usize),
+    Call(usize, usize),
+    Cry(usize),
+    Breath(usize),
     Stinger(usize),
-    Pipe,
-    PhantomSteps,
+    Event(usize),
+    Ambience(usize),
     Track(usize),
     Tension,
     Hunt,
-    Hum,
-    Breath,
     Menu,
+    Woods,
     Death,
-    Intro,
-    Home,
-    Creepy,
+    Ending,
 }
 
 #[derive(Clone, Copy)]
@@ -67,9 +74,9 @@ struct Voice {
 const MUSIC: usize = 0;
 const TENSION: usize = 1;
 const HUNT: usize = 2;
-const HUM: usize = 3;
+const BED: usize = 3;
 const BREATH: usize = 4;
-const CHANNELS: usize = 16;
+const CHANNELS: usize = 24;
 
 pub struct Mixer {
     bank: Arc<Bank>,
@@ -77,33 +84,33 @@ pub struct Mixer {
 }
 
 fn clip(bank: &Bank, id: ClipId) -> &Clip {
+    let at = |list: &'_ [Clip], i: usize| i % list.len();
     match id {
-        ClipId::Sfx(n) => match n {
-            0 => &bank.click,
-            1 => &bank.switch,
-            2 => &bank.heartbeat,
-            3 => &bank.player_breath,
-            4 => &bank.snake_eat,
-            5 => &bank.glitch,
-            6 => &bank.crash,
-            _ => &bank.flashlight,
-        },
-        ClipId::Step(i) => &bank.steps[i % bank.steps.len()],
-        ClipId::EntityStep(i) => &bank.entity_steps[i % bank.entity_steps.len()],
-        ClipId::EntityClick(i) => &bank.entity_clicks[i % bank.entity_clicks.len()],
-        ClipId::Stinger(i) => &bank.stingers[i % bank.stingers.len()],
-        ClipId::Pipe => &bank.pipe,
-        ClipId::PhantomSteps => &bank.phantom_steps,
-        ClipId::Track(i) => &bank.tracks[i % bank.tracks.len()],
+        ClipId::Sfx(i) => &bank.sfx[at(&bank.sfx, i)],
+        ClipId::Step(s, i) => {
+            let takes = &bank.steps[s as usize];
+            &takes[at(takes, i)]
+        }
+        ClipId::Stride(k, i) => {
+            let takes = &bank.voices[k].steps;
+            &takes[at(takes, i)]
+        }
+        ClipId::Call(k, i) => {
+            let takes = &bank.voices[k].calls;
+            &takes[at(takes, i)]
+        }
+        ClipId::Cry(k) => &bank.voices[k].cry,
+        ClipId::Breath(k) => &bank.voices[k].breath,
+        ClipId::Stinger(i) => &bank.stingers[at(&bank.stingers, i)],
+        ClipId::Event(i) => &bank.events[at(&bank.events, i)],
+        ClipId::Ambience(i) => &bank.ambience[at(&bank.ambience, i)],
+        ClipId::Track(i) => &bank.tracks[at(&bank.tracks, i)],
         ClipId::Tension => &bank.tension,
         ClipId::Hunt => &bank.hunt,
-        ClipId::Hum => &bank.hum,
-        ClipId::Breath => &bank.entity_breath,
         ClipId::Menu => &bank.menu,
+        ClipId::Woods => &bank.woods,
         ClipId::Death => &bank.death,
-        ClipId::Intro => &bank.intro,
-        ClipId::Home => &bank.home,
-        ClipId::Creepy => &bank.creepy,
+        ClipId::Ending => &bank.ending,
     }
 }
 
@@ -152,8 +159,11 @@ impl Mixer {
                 *slot = None;
             }
         }
+        // Soft limit, so a pile-up of frights saturates instead of crackling.
         for s in out {
-            *s = s.clamp(-1.0, 1.0);
+            if s.abs() > 0.7 {
+                *s = s.signum() * (0.7 + 0.3 * ((s.abs() - 0.7) / 0.3).tanh());
+            }
         }
     }
 
@@ -208,6 +218,7 @@ pub struct Frame<'a> {
     pub running: bool,
     pub exhausted: bool,
     pub paused: bool,
+    pub surface: Surface,
 }
 
 pub struct Audio {
@@ -215,12 +226,15 @@ pub struct Audio {
     pub mode: Mode,
     volume: f32,
     track: usize,
+    /// Which level's ambience and monster are loaded.
+    place: usize,
+    creature: usize,
     dread: f32,
     hunt_level: f32,
     step: f32,
-    entity_step: f32,
-    entity_click: f32,
-    ambient: f32,
+    stride: f32,
+    call: f32,
+    event: f32,
     heartbeat: f32,
     breath: f32,
     rng: fastrand::Rng,
@@ -240,12 +254,14 @@ impl Audio {
             mode: Mode::Silent,
             volume: 0.85,
             track: 1,
+            place: 0,
+            creature: 0,
             dread: 0.0,
             hunt_level: 0.0,
             step: 0.0,
-            entity_step: 0.0,
-            entity_click: 1.2,
-            ambient: 4.5,
+            stride: 0.0,
+            call: 1.2,
+            event: 6.0,
             heartbeat: 0.0,
             breath: 0.0,
             rng: fastrand::Rng::new(),
@@ -280,12 +296,21 @@ impl Audio {
 
     fn music_volume(&self) -> f32 {
         match self.mode {
-            Mode::Menu => 0.68,
-            Mode::Death | Mode::Intro => 0.75,
-            Mode::Snake => 0.72,
-            Mode::Home => 0.62,
-            Mode::Game => (0.64 - self.dread * 0.35).max(0.22),
+            Mode::Menu | Mode::Woods => 0.75,
+            Mode::Death | Mode::Ending => 0.75,
+            Mode::Game => (0.55 - self.dread * 0.35).max(0.15),
             Mode::Silent => 0.0,
+        }
+    }
+
+    /// Chooses the ambience and monster for the next time the game plays.
+    pub fn set_level(&mut self, place: usize, kind: Kind) {
+        let creature = kind as usize;
+        if (place, creature) != (self.place, self.creature) {
+            (self.place, self.creature) = (place, creature);
+            if self.mode == Mode::Game {
+                self.restart();
+            }
         }
     }
 
@@ -298,10 +323,11 @@ impl Audio {
 
     fn restart(&mut self) {
         let (mode, track, vol) = (self.mode, self.track, self.volume);
+        let (place, creature) = (self.place, self.creature);
         let music = self.music_volume() * vol;
         self.hunt_level = 0.0;
         self.with(|m| {
-            for slot in [MUSIC, TENSION, HUNT, HUM, BREATH] {
+            for slot in [MUSIC, TENSION, HUNT, BED, BREATH] {
                 m.fade_out(slot, 0.3);
             }
             if vol <= 0.001 {
@@ -310,23 +336,22 @@ impl Audio {
             let clip = match mode {
                 Mode::Silent => return,
                 Mode::Menu => Some(ClipId::Menu),
+                Mode::Woods => Some(ClipId::Woods),
                 Mode::Death => Some(ClipId::Death),
-                Mode::Intro => Some(ClipId::Intro),
-                Mode::Home => Some(ClipId::Home),
-                Mode::Snake => Some(ClipId::Creepy),
+                Mode::Ending => Some(ClipId::Ending),
                 Mode::Game => (track > 0).then(|| ClipId::Track(track - 1)),
             };
             if let Some(clip) = clip {
-                m.start_loop(MUSIC, clip, music, 0.6);
+                m.start_loop(MUSIC, clip, music, 1.5);
             }
             if mode == Mode::Game {
-                // "Off" silences the music; the hum and the creature stay.
+                // "Off" silences the music; the place and the creature stay.
                 if track > 0 {
                     m.start_loop(TENSION, ClipId::Tension, 0.0, 0.4);
                     m.start_loop(HUNT, ClipId::Hunt, 0.0, 0.2);
                 }
-                m.start_loop(HUM, ClipId::Hum, 0.18 * vol, 0.5);
-                m.start_loop(BREATH, ClipId::Breath, 0.0, 0.1);
+                m.start_loop(BED, ClipId::Ambience(place), 0.5 * vol, 1.5);
+                m.start_loop(BREATH, ClipId::Breath(creature), 0.0, 0.1);
             }
         });
     }
@@ -334,17 +359,22 @@ impl Audio {
     pub fn play(&mut self, sfx: Sfx, volume: f32) {
         let v = (volume * self.volume).clamp(0.0, 1.0);
         let id = match sfx {
-            Sfx::Click => ClipId::Sfx(0),
-            Sfx::Switch => ClipId::Sfx(1),
-            Sfx::Heartbeat => ClipId::Sfx(2),
-            Sfx::PlayerBreath => ClipId::Sfx(3),
-            Sfx::SnakeEat => ClipId::Sfx(4),
-            Sfx::Glitch => ClipId::Sfx(5),
-            Sfx::PcCrash => ClipId::Sfx(6),
-            Sfx::FlashlightClick => ClipId::Sfx(7),
             Sfx::Scare => ClipId::Stinger(self.rng.usize(..3)),
+            other => ClipId::Sfx(other as usize),
         };
         self.with(|m| m.shot(id, v, v));
+    }
+
+    pub fn footstep(&mut self, surface: Surface, volume: f32) {
+        let v = (volume * self.volume).clamp(0.0, 1.0);
+        let id = ClipId::Step(surface, self.rng.usize(..4));
+        self.with(|m| m.shot(id, v, v));
+    }
+
+    /// The monster's scream or roar.
+    pub fn cry(&mut self, kind: Kind, volume: f32) {
+        let v = (volume * self.volume).clamp(0.0, 1.0);
+        self.with(|m| m.shot(ClipId::Cry(kind as usize), v, v));
     }
 
     fn span(&mut self, a: f32, b: f32) -> f32 {
@@ -366,41 +396,42 @@ impl Audio {
 
         if self.mode == Mode::Game {
             let base = self.music_volume() * vol;
-            let mut tension = ((dread - 0.18) * 0.95).clamp(0.0, 0.75);
+            let mut tension = ((dread - 0.2) * 0.9).clamp(0.0, 0.7);
             if hunting {
-                tension *= 0.65;
+                tension *= 0.5;
             }
-            let target = if hunting { 0.78 } else { 0.0 };
+            let target = if hunting { 0.7 } else { 0.0 };
             self.hunt_level += (target - self.hunt_level) * (f.dt * 4.0).min(1.0);
             let hunt = self.hunt_level * vol;
+            // The place seems to hold its breath when something is close.
             let jitter = 1.0
                 + if dread > 0.3 {
-                    (f.time * 41.0).sin() * 0.35
+                    (f.time * 7.0).sin() * 0.2
                 } else {
                     0.0
                 };
-            let hum = ((0.15 + dread * 0.22) * jitter).min(0.45) * vol;
+            let bed = ((0.55 - dread * 0.25) * jitter).clamp(0.1, 0.6) * vol;
             self.with(|m| {
                 m.set_vol(MUSIC, base, base);
                 m.set_vol(TENSION, tension * vol, tension * vol);
                 m.set_vol(HUNT, hunt, hunt);
-                m.set_vol(HUM, hum, hum);
+                m.set_vol(BED, bed, bed);
             });
         }
 
         if f.speed > 0.25 {
             let (rate, level) = if f.crouching {
-                (1.35, 0.14)
+                (1.35, 0.18)
             } else if f.running {
-                (3.15, 0.52)
+                (3.15, 0.75)
             } else {
-                (2.05, 0.30)
+                (2.05, 0.42)
             };
             self.step += f.dt * rate;
             if self.step >= 1.0 {
                 self.step -= 1.0;
-                let i = self.rng.usize(..4);
-                self.with(|m| m.shot(ClipId::Step(i), level * vol, level * vol));
+                let id = ClipId::Step(f.surface, self.rng.usize(..4));
+                self.with(|m| m.shot(id, level * vol, level * vol));
             }
         } else {
             self.step = self.step.min(0.85);
@@ -410,15 +441,15 @@ impl Audio {
             self.breath -= f.dt;
             if self.breath <= 0.0 {
                 let level = if f.exhausted {
-                    0.42
+                    0.6
                 } else {
-                    ((dread - 0.5) * 0.75).min(0.38)
+                    ((dread - 0.5) * 0.9).min(0.45)
                 };
                 self.play(Sfx::PlayerBreath, level);
                 self.breath = if f.exhausted {
-                    1.15
+                    1.25
                 } else {
-                    (2.4 - dread).max(1.2)
+                    (2.6 - dread).max(1.4)
                 };
             }
         }
@@ -426,8 +457,8 @@ impl Audio {
         if dread > 0.24 {
             self.heartbeat -= f.dt;
             if self.heartbeat <= 0.0 {
-                self.play(Sfx::Heartbeat, (0.22 + dread.powf(1.3) * 0.85).min(1.0));
-                self.heartbeat = (1.18 - dread * 0.82).max(0.36);
+                self.play(Sfx::Heartbeat, (0.2 + dread.powf(1.3) * 0.8).min(1.0));
+                self.heartbeat = (1.18 - dread * 0.75).max(0.4);
             }
         }
 
@@ -435,33 +466,33 @@ impl Audio {
             self.creature(e, &f, hunting);
         }
 
-        if self.mode == Mode::Game && self.track > 0 && !hunting {
-            self.ambient -= f.dt;
-            if self.ambient <= 0.0 {
-                let id = if self.rng.bool() {
-                    ClipId::Pipe
-                } else {
-                    ClipId::PhantomSteps
-                };
-                let angle = (self.span(-0.85, 0.85) + 1.0) * FRAC_PI_4;
-                let level = self.span(0.22, 0.44) * vol;
+        if self.mode == Mode::Game && !hunting {
+            self.event -= f.dt;
+            if self.event <= 0.0 {
+                let id = ClipId::Event(self.rng.usize(..6));
+                let angle = (self.span(-0.9, 0.9) + 1.0) * FRAC_PI_4;
+                let level = self.span(0.15, 0.4) * vol;
                 self.with(|m| m.shot(id, level * angle.cos(), level * angle.sin()));
-                self.ambient = self.span(8.5, 18.0);
+                self.event = self.span(9.0, 20.0);
             }
         }
     }
 
-    /// Breathing, strides and joint clicks, panned and muffled by distance and walls.
+    /// Breathing, strides and calls, panned and muffled by distance and walls.
     fn creature(&mut self, e: &Entity, f: &Frame, hunting: bool) {
         let vol = self.volume;
+        let kind = e.kind as usize;
         let (dx, dz) = (e.pos.0 - f.player.0, e.pos.1 - f.player.1);
-        let dist = dx.hypot(dz);
-        let occluded = !e.visible && dist > 5.0;
-        let muffle = if occluded { 0.5 } else { 1.0 };
+        let dist = if e.present() {
+            dx.hypot(dz)
+        } else {
+            f32::INFINITY
+        };
+        let muffle = if !e.visible && dist > 5.0 { 0.55 } else { 1.0 };
 
-        let breath = if dist < 14.0 {
-            let atten = (1.0 - dist / 14.0).powf(1.6) * muffle;
-            (atten * if hunting { 0.95 } else { 0.55 }).min(0.85) * vol
+        let breath = if dist < 15.0 {
+            let atten = (1.0 - dist / 15.0).powf(1.5) * muffle;
+            (atten * if hunting { 1.0 } else { 0.7 }).min(0.9) * vol
         } else {
             0.0
         };
@@ -469,38 +500,36 @@ impl Audio {
         self.with(|m| m.set_vol(BREATH, l, r));
 
         let spatial = |max: f32, base: f32| {
-            let atten = (1.0 - dist / max).max(0.0).powf(1.65) * muffle;
+            let atten = (1.0 - dist / max).max(0.0).powf(1.5) * muffle;
             pan_gains(dx, dz, f.yaw, (atten * base).min(1.0) * vol)
         };
         if e.moving() {
-            self.entity_step -= f.dt;
-            if self.entity_step <= 0.0 {
-                let (l, r) = spatial(26.0, if hunting { 0.95 } else { 0.72 });
-                let i = self.rng.usize(..4);
+            self.stride -= f.dt;
+            if self.stride <= 0.0 {
+                let (l, r) = spatial(28.0, if hunting { 1.0 } else { 0.75 });
+                let id = ClipId::Stride(kind, self.rng.usize(..4));
                 if l.max(r) > 0.01 {
-                    self.with(|m| m.shot(ClipId::EntityStep(i), l, r));
+                    self.with(|m| m.shot(id, l, r));
                 }
-                self.entity_step = if hunting {
-                    self.span(0.24, 0.34)
-                } else if e.state == State::Stalk {
-                    self.span(0.36, 0.62)
+                self.stride = if hunting {
+                    self.span(0.26, 0.36)
                 } else {
-                    self.span(0.58, 0.85)
+                    self.span(0.62, 0.9)
                 };
             }
         }
-        if dist < 18.0 {
-            self.entity_click -= f.dt;
-            if self.entity_click <= 0.0 {
-                let (l, r) = spatial(18.0, 0.65);
-                let i = self.rng.usize(..4);
+        if dist < 22.0 {
+            self.call -= f.dt;
+            if self.call <= 0.0 {
+                let (l, r) = spatial(22.0, 0.8);
+                let id = ClipId::Call(kind, self.rng.usize(..4));
                 if l.max(r) > 0.01 {
-                    self.with(|m| m.shot(ClipId::EntityClick(i), l, r));
+                    self.with(|m| m.shot(id, l, r));
                 }
-                self.entity_click = if matches!(e.state, State::Lurk | State::Stalk | State::Hunt) {
-                    self.span(0.65, 1.5)
+                self.call = if matches!(e.state, State::Lurk | State::Windup | State::Hunt) {
+                    self.span(1.1, 2.4)
                 } else {
-                    self.span(2.2, 4.8)
+                    self.span(3.0, 6.5)
                 };
             }
         }

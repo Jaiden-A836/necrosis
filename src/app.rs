@@ -1,9 +1,10 @@
 //! Screens, input handling and the frame loop's update and draw.
 
 use crate::audio::{Audio, Frame, Mode, Sfx};
-use crate::entity::{Entity, Target};
+use crate::campaign::{Chapter, CHAPTERS};
+use crate::entity::{Cry, Entity, Kind, Target};
 use crate::gfx::{rgb, Canvas, Key};
-use crate::level::Level;
+use crate::level::{Item, Level, Point};
 use crate::player::{Controls, Player, EYE};
 use crate::render::{Camera, Light, Renderer, Style, PALETTES, RAMPS};
 use crate::save::{Store, PALETTE_OPTIONS, SENS_DEFAULT, TRACKS};
@@ -13,19 +14,29 @@ use crate::ui::{self, Rect};
 use crate::{HEIGHT, WIDTH};
 use std::f32::consts::FRAC_PI_2;
 
-const AMBIENT_DARK: f32 = 0.16;
 const AMBIENT_MENU: f32 = 0.72;
-pub const DEATH_SECS: f32 = 4.5;
+pub const DEATH_SECS: f32 = 3.0;
+/// The face on the screen cannot be skipped for this long.
+const DEATH_SKIP_SECS: f32 = 1.0;
 pub const LOADING_SECS: f32 = 2.4;
 const FADE_SPEED: f32 = 3.2;
 const MENU_X: i32 = 56;
 
-const TIPS: [&str; 5] = [
-    "Crouch [CTRL / C] to muffle your footsteps on the damp carpet.",
-    "Hold [ALT] to steady your breathing when it passes nearby.",
-    "If the fluorescent lights flicker violently, break line of sight.",
-    "Sprinting [SHIFT] drains stamina and alerts everything in the hall.",
-    "Somewhere in the maze a green door is still lit.",
+/// How close something must be to use it.
+const REACH: f32 = 2.2;
+/// Notes needed for the other ending.
+const ENOUGH_NOTES: u32 = 12;
+const ENDING_TRUE: [&str; 4] = [
+    "You read it all, so you know who is walking the path behind you.",
+    "You put out your light and stand very still among the trunks.",
+    "It passes. It has your face, and it does not see you.",
+    "For once, the count is one short.",
+];
+const ENDING_ALONE: [&str; 4] = [
+    "The wood. The path. A door, standing open.",
+    "You have been walking for a long time.",
+    "Ahead of you, someone with your torch goes in.",
+    "Read what was left behind, and break the count.",
 ];
 
 #[derive(Default)]
@@ -53,6 +64,9 @@ pub enum Screen {
     Settings,
     Death,
     Escaped,
+    /// Reading a note; the world waits.
+    Note,
+    Ending,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -75,12 +89,14 @@ pub enum Action {
     Fullscreen,
     Back,
     Retry,
+    NextLevel,
 }
 
 #[derive(Clone, Copy)]
 enum Next {
     Story,
-    Load(&'static str, bool),
+    /// Show the level card; true keeps a run already in progress.
+    Load(bool),
     Play,
     Menu,
 }
@@ -105,6 +121,20 @@ pub struct App {
     pub level: Level,
     pub player: Player,
     pub entity: Entity,
+    /// Which level is loaded.
+    pub chapter: usize,
+    /// One flag per item in the level.
+    pub taken: Vec<bool>,
+    pub bottles: u32,
+    /// Seconds the interact key has been held on an objective.
+    hold: f32,
+    note: &'static str,
+    spotted: u32,
+    broken: Option<Point>,
+    /// Seconds until the building next plays a trick.
+    haunt: f32,
+    blackout: f32,
+    flash: f32,
     pub story: Story,
     pub audio: Audio,
     renderer: Renderer,
@@ -112,8 +142,6 @@ pub struct App {
     pub time: f32,
     /// Seconds into the loading or death sequence.
     pub elapsed: f32,
-    load_title: &'static str,
-    tip: usize,
     banner: (String, f32),
     cursor: usize,
     last_mouse: Option<(i32, i32)>,
@@ -134,7 +162,8 @@ impl App {
     pub fn new(store: Store, seed: u64) -> Self {
         let level = Level::default();
         let player = Player::new(level.player_spawn);
-        let entity = Entity::new(level.entity_spawn, seed);
+        let entity = Entity::new(CHAPTERS[0].monster, level.entity_spawn, seed);
+        let taken = vec![false; level.items.len()];
         let mut audio = Audio::silent();
         audio.apply(&store.data.settings);
         audio.set_mode(Mode::Menu);
@@ -146,14 +175,22 @@ impl App {
             level,
             player,
             entity,
-            story: Story::new(seed),
+            chapter: 0,
+            taken,
+            bottles: 1,
+            hold: 0.0,
+            note: "",
+            spotted: 0,
+            broken: None,
+            haunt: 25.0,
+            blackout: 0.0,
+            flash: 0.0,
+            story: Story::new(),
             audio,
             renderer: Renderer::new(),
             fade: None,
             time: 0.0,
             elapsed: 0.0,
-            load_title: "ENTERING LEVEL 0",
-            tip: 0,
             banner: (String::new(), 0.0),
             cursor: 0,
             last_mouse: None,
@@ -198,32 +235,74 @@ impl App {
         self.cursor = 0;
     }
 
+    pub fn chapter_info(&self) -> &'static Chapter {
+        &CHAPTERS[self.chapter]
+    }
+
+    fn load_chapter(&mut self, index: usize) {
+        self.chapter = index.min(CHAPTERS.len() - 1);
+        let info = self.chapter_info();
+        self.level = Level::new(info.grid);
+        self.entity = Entity::new(info.monster, self.level.entity_spawn, fastrand::u64(..));
+        self.audio.set_level(self.chapter, info.monster);
+        self.reset_run();
+    }
+
     fn reset_run(&mut self) {
         self.player = Player::new(self.level.player_spawn);
+        self.player.yaw = self.level.open_heading(self.player.pos);
         self.entity.reset(self.level.entity_spawn);
+        self.entity.rage = self.chapter_info().speed;
+        self.taken = vec![false; self.level.items.len()];
+        self.bottles = 1;
+        self.hold = 0.0;
+        self.spotted = 0;
+        self.broken = None;
+        self.haunt = 25.0;
+        self.blackout = 0.0;
+        self.flash = 0.0;
         self.run_time = 0.0;
         self.run_active = false;
+    }
+
+    /// Objectives collected, and how many the level has.
+    pub fn progress(&self) -> (usize, usize) {
+        let targets = self.level.items.iter().zip(&self.taken);
+        targets
+            .filter(|(i, _)| i.kind == Item::Objective)
+            .fold((0, 0), |(done, all), (_, &t)| {
+                (done + usize::from(t), all + 1)
+            })
+    }
+
+    fn exit_open(&self) -> bool {
+        let (done, all) = self.progress();
+        done == all
     }
 
     fn arrive(&mut self, next: Next) {
         match next {
             Next::Story => {
-                self.reset_run();
-                self.store.data.has_played = true;
-                self.store.data.intro_completed = false;
+                self.load_chapter(0);
+                let data = &mut self.store.data;
+                data.has_played = true;
+                data.intro_completed = false;
+                data.chapter = 0;
+                data.notes = 0;
+                data.campaign_secs = 0.0;
                 self.store.write();
-                self.story = Story::new(fastrand::u64(..));
+                self.story = Story::new();
                 self.show(Screen::Story);
             }
-            Next::Load(title, keep) => {
-                if !(keep && self.run_active) {
-                    self.reset_run();
+            Next::Load(keep) => {
+                let wanted = self.store.data.chapter;
+                if !(keep && self.run_active && self.chapter == wanted) {
+                    self.load_chapter(wanted);
                 }
                 self.store.data.has_played = true;
                 self.store.write();
-                self.load_title = title;
-                self.tip = fastrand::usize(..TIPS.len());
                 self.elapsed = 0.0;
+                self.audio.set_mode(Mode::Silent);
                 self.show(Screen::Loading);
             }
             Next::Play => self.enter_game(),
@@ -237,7 +316,7 @@ impl App {
     fn enter_game(&mut self) {
         self.run_active = true;
         self.audio.set_mode(Mode::Game);
-        self.banner = ("IT HEARS YOU. STAY LOW. FIND THE GREEN DOOR.".into(), 5.0);
+        self.banner = (self.chapter_info().goal.into(), 6.0);
         self.show(Screen::Playing);
     }
 
@@ -262,7 +341,7 @@ impl App {
         match self.screen {
             Screen::Menu => {
                 let mut items = if self.store.data.has_played {
-                    vec![(Resume, "RESUME".into()), (NewGame, "NEW GAME".into())]
+                    vec![(Resume, "CONTINUE".into()), (NewGame, "NEW GAME".into())]
                 } else {
                     vec![(Play, "PLAY".to_string())]
                 };
@@ -311,12 +390,25 @@ impl App {
                 h / 2 - 152,
                 360,
             ),
+            Screen::Death if self.elapsed >= DEATH_SECS => centred(
+                vec![(Retry, "TRY AGAIN".into()), (MainMenu, "MAIN MENU".into())],
+                h / 2,
+                240,
+            ),
             Screen::Escaped => centred(
+                vec![
+                    (NextLevel, "GO DEEPER".into()),
+                    (MainMenu, "MAIN MENU".into()),
+                ],
+                h / 2 + 62,
+                240,
+            ),
+            Screen::Ending => centred(
                 vec![
                     (NewGame, "PLAY AGAIN".into()),
                     (MainMenu, "MAIN MENU".into()),
                 ],
-                h / 2 + 50,
+                h / 2 + 92,
                 240,
             ),
             _ => Vec::new(),
@@ -329,9 +421,7 @@ impl App {
         match action {
             Play => self.go(Next::Story),
             NewGame => self.go(Next::Story),
-            Resume if self.store.data.intro_completed => {
-                self.go(Next::Load("RESUMING LEVEL 0", true))
-            }
+            Resume if self.store.data.intro_completed => self.go(Next::Load(true)),
             Resume => self.go(Next::Story),
             OpenSettings => {
                 self.settings_return = self.screen;
@@ -339,9 +429,10 @@ impl App {
             }
             Quit => self.quit = true,
             Continue => self.show(Screen::Playing),
-            Restart => self.go(Next::Load("REINITIALIZING LEVEL 0", false)),
+            Restart => self.go(Next::Load(false)),
+            NextLevel => self.go(Next::Load(false)),
             MainMenu => self.go(Next::Menu),
-            Retry => self.go(Next::Load("WAKING UP AGAIN", false)),
+            Retry => self.go(Next::Load(false)),
             Back => self.leave_settings(),
             _ => {
                 let s = &mut self.store.data.settings;
@@ -432,11 +523,8 @@ impl App {
                     self.go(Next::Menu);
                     return;
                 }
-                if clicked {
-                    self.story.click(&mut self.audio);
-                }
                 for &key in &input.pressed {
-                    self.story.key(key, &mut self.audio);
+                    self.story.key(key);
                 }
             }
             Screen::Loading => {
@@ -445,17 +533,7 @@ impl App {
                     self.go(Next::Play);
                 }
             }
-            Screen::Death => {
-                if self.elapsed < DEATH_SECS {
-                    return;
-                }
-                let again = [Key::R, Key::Enter, Key::Space];
-                if input.left || input.pressed.iter().any(|k| again.contains(k)) {
-                    self.activate(Action::Retry, true);
-                } else if esc || input.pressed.contains(&Key::M) {
-                    self.activate(Action::MainMenu, true);
-                }
-            }
+            Screen::Death => self.death_input(input, esc),
             Screen::Playing => self.play_keys(input, esc),
             Screen::Paused if esc => self.show(Screen::Playing),
             Screen::Settings if esc => self.leave_settings(),
@@ -464,8 +542,31 @@ impl App {
                 let quit = self.buttons().iter().position(|b| b.action == Action::Quit);
                 self.cursor = quit.unwrap_or(0);
             }
-            Screen::Escaped if esc => self.go(Next::Menu),
+            Screen::Escaped | Screen::Ending if esc => self.go(Next::Menu),
+            Screen::Note => {
+                // A short delay so the key that opened it cannot close it.
+                if self.elapsed > 0.3 && (clicked || !input.pressed.is_empty()) {
+                    self.show(Screen::Playing);
+                }
+            }
             _ => self.menu_input(input),
+        }
+    }
+
+    fn death_input(&mut self, input: &Input, esc: bool) {
+        // Shortcuts work as soon as the scare has landed.
+        if self.elapsed < DEATH_SKIP_SECS {
+            return;
+        }
+        if input.pressed.contains(&Key::R) {
+            self.activate(Action::Retry, true);
+        } else if esc || input.pressed.contains(&Key::M) {
+            self.activate(Action::MainMenu, true);
+        } else if self.elapsed >= DEATH_SECS {
+            self.menu_input(input);
+        } else if input.left || !input.pressed.is_empty() {
+            // Anything else skips to the choices, without choosing.
+            self.elapsed = DEATH_SECS;
         }
     }
 
@@ -477,9 +578,11 @@ impl App {
         for &key in &input.pressed {
             match key {
                 Key::F => {
-                    self.player.flashlight = !self.player.flashlight;
+                    self.player.flashlight = !self.player.flashlight && self.player.battery > 0.0;
                     self.audio.play(Sfx::FlashlightClick, 0.85);
                 }
+                Key::E => self.interact(),
+                Key::G => self.throw_bottle(),
                 Key::C => self.player.crouch_toggled = !self.player.crouch_toggled,
                 Key::M => {
                     self.store.data.settings.step_track(true);
@@ -510,11 +613,134 @@ impl App {
                 _ => {}
             }
         }
+        // The click that locks the mouse must not also throw.
+        if input.left && self.captured && self.screen == Screen::Playing {
+            self.throw_bottle();
+        }
+    }
+
+    /// The nearest thing within reach.
+    fn nearby(&self) -> Option<(usize, Item)> {
+        let d = |p: Point| (p.0 - self.player.pos.0).hypot(p.1 - self.player.pos.1);
+        self.level
+            .items
+            .iter()
+            .enumerate()
+            .filter(|&(i, item)| !self.taken[i] && d(item.pos) < REACH)
+            .min_by(|a, b| d(a.1.pos).total_cmp(&d(b.1.pos)))
+            .map(|(i, item)| (i, item.kind))
+    }
+
+    fn interact(&mut self) {
+        let Some((index, kind)) = self.nearby() else {
+            return;
+        };
+        match kind {
+            // Held objectives are handled while the key stays down.
+            Item::Objective if self.chapter_info().hold > 0.0 => return,
+            Item::Objective => {
+                self.take_objective(index);
+                return;
+            }
+            Item::Battery => {
+                self.player.battery = (self.player.battery + 0.6).min(1.0);
+                self.banner = ("BATTERY REPLACED".into(), 2.0);
+            }
+            Item::Bottle if self.bottles >= 3 => {
+                self.banner = ("YOU CANNOT CARRY ANOTHER BOTTLE".into(), 2.0);
+                return;
+            }
+            Item::Bottle => {
+                self.bottles += 1;
+                self.banner = ("BOTTLE TAKEN. [G] OR CLICK TO THROW".into(), 2.5);
+            }
+            Item::Note => {
+                let earlier = self.level.items[..index]
+                    .iter()
+                    .filter(|i| i.kind == Item::Note)
+                    .count();
+                self.note = self.chapter_info().notes[earlier.min(2)];
+                self.store.data.notes |= 1 << (self.chapter * 3 + earlier);
+                self.store.write();
+                self.elapsed = 0.0;
+                self.audio.play(Sfx::Whisper, 0.7);
+                self.show(Screen::Note);
+            }
+        }
+        self.taken[index] = true;
+        self.audio.play(Sfx::Pickup, 0.8);
+    }
+
+    fn take_objective(&mut self, index: usize) {
+        self.taken[index] = true;
+        self.hold = 0.0;
+        let (done, all) = self.progress();
+        let name = self.chapter_info().objective;
+        let burned = self.entity.kind == Kind::Mother;
+        self.audio
+            .play(if burned { Sfx::Squelch } else { Sfx::Pickup }, 1.0);
+        // Every step forward makes it worse.
+        self.entity.rage += 0.04;
+        self.entity.hear(self.player.pos);
+        self.banner = if done == all {
+            ("THE DOOR IS OPEN. RUN.".into(), 5.0)
+        } else {
+            (format!("{name} {done}/{all}. IT HEARD THAT."), 3.0)
+        };
+    }
+
+    fn throw_bottle(&mut self) {
+        if self.bottles == 0 {
+            return;
+        }
+        self.bottles -= 1;
+        let at = self.level.throw_target(self.player.pos, self.player.yaw);
+        self.broken = Some(at);
+        self.audio.play(Sfx::Shatter, 0.9);
+        self.entity.hear(at);
+    }
+
+    /// Unprompted frights while nothing is actually chasing.
+    fn haunting(&mut self, dt: f32) {
+        self.blackout = (self.blackout - dt).max(0.0);
+        self.flash = (self.flash - dt).max(0.0);
+        self.haunt -= dt;
+        if self.haunt > 0.0 || self.entity.state.aggressive() {
+            return;
+        }
+        self.haunt = 22.0 + fastrand::f32() * 30.0;
+        match fastrand::u8(..3) {
+            0 => {
+                self.blackout = 1.1;
+                self.audio.play(Sfx::Whisper, 0.9);
+            }
+            1 => {
+                self.flash = 0.14;
+                self.audio.play(Sfx::Scare, 0.6);
+            }
+            _ => self.audio.play(Sfx::Squelch, 0.7),
+        }
     }
 
     fn palette(&self) -> usize {
-        self.debug_palette
-            .unwrap_or(PALETTE_OPTIONS[self.store.data.settings.palette].0)
+        let chosen = PALETTE_OPTIONS[self.store.data.settings.palette].0;
+        // Deeper levels change the default green; other choices are kept.
+        let in_level = matches!(
+            self.screen,
+            Screen::Playing | Screen::Paused | Screen::Note | Screen::Death
+        );
+        let themed = if chosen == PALETTE_OPTIONS[0].0 && in_level {
+            self.chapter_info().palette
+        } else {
+            chosen
+        };
+        // The wood is seen in its own cold colour.
+        let themed = if chosen == PALETTE_OPTIONS[0].0 && self.screen == Screen::Story {
+            0
+        } else {
+            themed
+        };
+        self.debug_palette.unwrap_or(themed)
     }
 
     fn step_game(&mut self, dt: f32, input: &Input) {
@@ -525,10 +751,11 @@ impl App {
             input.look.0.clamp(-250.0, 250.0),
             input.look.1.clamp(-250.0, 250.0),
         );
-        // Arrow keys and Q/E turn for players without mouse capture.
-        let turn = axis(&[Key::Right, Key::E], &[Key::Left, Key::Q]) * 2.4 * dt;
+        // Arrow keys turn for players without mouse capture. E is for using things.
+        let turn = axis(&[Key::Right], &[Key::Left]) * 2.4 * dt;
         let tilt = axis(&[Key::Up], &[Key::Down]) * 1.4 * dt;
         self.player.look(dx * sens + turn, -dy * sens + tilt);
+        let was_lit = self.player.flashlight;
         self.player.update(
             dt,
             Controls {
@@ -540,40 +767,110 @@ impl App {
             },
             &self.level,
         );
+        // She eats the light when she is close.
+        let near =
+            (self.entity.pos.0 - self.player.pos.0).hypot(self.entity.pos.1 - self.player.pos.1);
+        if self.entity.kind == Kind::Nurse && self.player.flashlight && near < 10.0 {
+            self.player.battery = (self.player.battery - dt / 70.0).max(0.0);
+            self.player.flashlight = self.player.battery > 0.0;
+        }
+        if was_lit && self.player.battery <= 0.0 {
+            self.audio.play(Sfx::FlashlightClick, 1.0);
+            self.banner = ("YOUR BATTERY IS DEAD".into(), 3.0);
+        }
         self.run_time += dt;
+
+        match self.nearby() {
+            Some((i, Item::Objective)) if self.chapter_info().hold > 0.0 && held(&[Key::E]) => {
+                self.hold += dt;
+                // Burning is loud work.
+                self.player.noise = self.player.noise.max(0.6);
+                if self.hold >= self.chapter_info().hold {
+                    self.take_objective(i);
+                }
+            }
+            _ => self.hold = 0.0,
+        }
 
         let target = Target {
             pos: self.player.pos,
             yaw: self.player.yaw,
             noise: self.player.noise,
             crouching: self.player.crouching,
+            lit: self.player.flashlight,
+            moving: self.player.speed > 0.25,
+            breath: self.player.holding_breath,
         };
-        self.entity.update(dt, self.time, &target, &self.level);
+        let was_aggressive = self.entity.state.aggressive();
+        self.entity.update(dt, &target, &self.level);
+        self.spotted += u32::from(!was_aggressive && self.entity.state.aggressive());
         if self.entity.sting {
-            self.audio.play(Sfx::Scare, 0.95);
-            self.banner = ("IT FOUND YOU. SHIFT TO RUN!".into(), 2.8);
+            self.audio.play(Sfx::Scare, 0.8);
+            self.audio.cry(self.entity.kind, 0.55);
+            self.banner = ("IT FOUND YOU. RUN.".into(), 2.5);
         }
+        let kind = self.entity.kind;
+        match self.entity.cry {
+            Some(Cry::Scream) => {
+                self.audio.cry(kind, 1.0);
+                self.banner = ("IT IS SCREAMING. DON'T MOVE.".into(), 1.6);
+            }
+            Some(Cry::Roar) => {
+                self.audio.cry(kind, 1.0);
+                self.banner = ("SHE IS CHARGING. GET OUT OF THE LINE.".into(), 2.0);
+            }
+            Some(Cry::Crash) => self.audio.play(Sfx::Crash, 0.9),
+            None => {}
+        }
+        self.haunting(dt);
 
         let exit = self.level.exit;
+        let at_exit = (self.player.pos.0 - exit.0).hypot(self.player.pos.1 - exit.1) < 1.6;
         if self.entity.caught {
             self.run_active = false;
             self.elapsed = 0.0;
             self.death_stage = u32::MAX;
-            self.audio.set_mode(Mode::Death);
-            self.audio.play(Sfx::Scare, 1.0);
-            self.show(Screen::Death);
-        } else if (self.player.pos.0 - exit.0).hypot(self.player.pos.1 - exit.1) < 1.5 {
-            self.run_active = false;
-            let best = &mut self.store.data.best_escape_secs;
-            self.new_best = best.is_none_or(|b| self.run_time < b);
-            if self.new_best {
-                *best = Some(self.run_time);
-            }
+            self.store.data.deaths += 1;
             self.store.write();
-            self.audio.set_mode(Mode::Menu);
-            self.audio.play(Sfx::Switch, 0.8);
-            self.show(Screen::Escaped);
+            self.audio.set_mode(Mode::Death);
+            self.audio.cry(self.entity.kind, 1.0);
+            self.audio.play(Sfx::Squelch, 1.0);
+            self.show(Screen::Death);
+        } else if at_exit && self.exit_open() {
+            self.clear_level();
+        } else if at_exit {
+            let (done, all) = self.progress();
+            let name = self.chapter_info().objective;
+            self.banner = (format!("SEALED. {name} {done}/{all}"), 1.0);
         }
+    }
+
+    fn clear_level(&mut self) {
+        self.run_active = false;
+        let data = &mut self.store.data;
+        data.campaign_secs += self.run_time;
+        self.new_best = false;
+        let last = self.chapter + 1 == CHAPTERS.len();
+        if last {
+            let total = data.campaign_secs;
+            self.new_best = data.best_escape_secs.is_none_or(|b| total < b);
+            if self.new_best {
+                data.best_escape_secs = Some(total);
+            }
+            data.chapter = 0;
+            data.intro_completed = false;
+        } else {
+            data.chapter = self.chapter + 1;
+        }
+        self.store.write();
+        self.audio
+            .set_mode(if last { Mode::Ending } else { Mode::Menu });
+        self.audio.play(Sfx::Door, 0.9);
+        self.show(if last {
+            Screen::Ending
+        } else {
+            Screen::Escaped
+        });
     }
 
     pub fn update(&mut self, dt: f32, input: &Input) {
@@ -593,7 +890,7 @@ impl App {
                     self.enter_game();
                 }
             }
-            Screen::Loading => self.elapsed += dt,
+            Screen::Loading | Screen::Note => self.elapsed += dt,
             Screen::Playing if self.fade.is_none() => self.step_game(dt, input),
             Screen::Death => {
                 self.elapsed += dt;
@@ -627,9 +924,14 @@ impl App {
             crouching: self.player.crouching,
             running: self.player.sprinting,
             exhausted: playing && self.player.exhausted,
+            surface: if self.level.noisy(self.player.pos) {
+                self.chapter_info().hazard
+            } else {
+                self.chapter_info().surface
+            },
             paused: matches!(
                 self.screen,
-                Screen::Paused | Screen::Settings | Screen::Loading
+                Screen::Paused | Screen::Settings | Screen::Loading | Screen::Note
             ),
         });
     }
@@ -662,7 +964,9 @@ impl App {
             bloom: if crt { 0.22 } else { 0.04 },
         };
         match self.screen {
-            Screen::Playing | Screen::Paused => {
+            // The wood is dim enough without dark lines across it.
+            Screen::Story => s.scanlines *= 0.4,
+            Screen::Playing | Screen::Paused | Screen::Note => {
                 let dread = self.entity.dread;
                 if crt {
                     s.chromatic = 0.001 + dread * 0.006;
@@ -670,12 +974,12 @@ impl App {
                     s.curve = 0.04 + dread * 0.06;
                 }
                 if self.entity.state.aggressive() {
-                    s.palette = 2;
+                    s.palette = 5;
                 }
             }
             Screen::Death => {
                 let p = (self.elapsed / DEATH_SECS).min(1.0);
-                s.palette = 2;
+                s.palette = 5;
                 if crt {
                     s.chromatic = 0.012 + p * 0.032;
                     s.scanlines = 0.25 + p * 0.35;
@@ -760,11 +1064,12 @@ impl App {
                 let (x, z) = self.level.player_spawn;
                 let eye = [x + 1.5, 2.35, z];
                 let yaw = FRAC_PI_2 + (self.time * 0.25).sin() * 0.45;
-                let mut cubes = scene::level(&self.level, self.time, 0.0);
+                let chapter = &CHAPTERS[0];
+                let mut cubes = scene::level(&self.level, chapter, self.time, 0.0, false);
                 self.entity.parts(self.time, &mut cubes);
                 Some((
                     cubes,
-                    scene::LEVEL_BG,
+                    scene::background(chapter),
                     Camera {
                         eye,
                         target: [eye[0] + yaw.sin(), eye[1] - 0.08, eye[2] - yaw.cos()],
@@ -773,23 +1078,33 @@ impl App {
                     Light {
                         ambient: AMBIENT_MENU,
                         flashlight: false,
+                        fog: 0.0,
                     },
                 ))
             }
-            Some(Screen::Story) => self.story.scene(&self.level, self.time, fov),
-            Some(Screen::Playing | Screen::Paused | Screen::Death) => {
-                let mut cubes = scene::level(&self.level, self.time, self.entity.dread);
+            Some(Screen::Story) => self.story.scene(self.time, fov),
+            Some(Screen::Playing | Screen::Paused | Screen::Death | Screen::Note) => {
+                let info = self.chapter_info();
+                let open = self.exit_open();
+                let dread = self.entity.dread;
+                let mut cubes = scene::level(&self.level, info, self.time, dread, open);
+                cubes.extend(scene::items(&self.level, info, &self.taken, self.time));
+                if let Some(at) = self.broken {
+                    cubes.extend(scene::shards(at));
+                }
                 self.entity.parts(self.time, &mut cubes);
                 let camera = if self.screen == Screen::Death {
                     self.death_camera()
                 } else {
                     self.game_camera()
                 };
+                let dark = self.blackout > 0.0 && self.screen == Screen::Playing;
                 let light = Light {
-                    ambient: AMBIENT_DARK,
-                    flashlight: self.player.flashlight,
+                    ambient: if dark { 0.015 } else { info.ambient },
+                    flashlight: self.player.flashlight && !dark,
+                    fog: info.fog,
                 };
-                Some((cubes, scene::LEVEL_BG, camera, light))
+                Some((cubes, scene::background(info), camera, light))
             }
             _ => None,
         };
@@ -807,9 +1122,14 @@ impl App {
         self.draw_world(cv);
         match self.screen {
             Screen::Menu => self.draw_menu(cv),
-            Screen::Story => self.story.overlay(cv, self.time),
+            Screen::Story => self.story.overlay(cv),
             Screen::Loading => self.draw_loading(cv),
-            Screen::Playing => self.draw_hud(cv),
+            Screen::Playing => {
+                if self.flash > 0.0 {
+                    face(cv, self.entity.kind, self.time, 0.8);
+                }
+                self.draw_hud(cv);
+            }
             Screen::Paused => {
                 cv.rect_alpha(0, 0, w, h, 0, 0.6);
                 card(cv, 272, h / 2 - 118, 236, "PAUSED");
@@ -818,6 +1138,8 @@ impl App {
             Screen::Settings => self.draw_settings(cv),
             Screen::Death => self.draw_death(cv),
             Screen::Escaped => self.draw_escaped(cv),
+            Screen::Note => self.draw_note(cv),
+            Screen::Ending => self.draw_ending(cv),
         }
         if let Some(fade) = &self.fade {
             cv.rect_alpha(0, 0, w, h, rgb(3, 5, 4), fade.alpha);
@@ -853,7 +1175,7 @@ impl App {
             cv,
             MENU_X,
             h / 2 - 56,
-            "LEVEL 0  //  SURVIVAL PROTOCOL",
+            "DO NOT COUNT THE TREES",
             ui::SMALL,
             rgb(150, 185, 130),
         );
@@ -897,32 +1219,91 @@ impl App {
     fn draw_loading(&self, cv: &mut Canvas) {
         let (w, h) = cv.size();
         cv.clear(rgb(4, 7, 5));
-        let top = h / 2 - 76;
-        card(cv, 520, top, 152, self.load_title);
-        let progress = (self.elapsed / LOADING_SECS).min(1.0);
-        let bar = Rect::new(w / 2 - 230, top + 58, 460, 4);
-        cv.rect(bar.x, bar.y, bar.w, bar.h, rgb(24, 38, 28));
-        let done = (bar.w as f32 * progress) as i32;
-        cv.rect(bar.x, bar.y, done, bar.h, rgb(155, 235, 120));
+        let info = self.chapter_info();
+        let top = h / 2 - 130;
+        card(cv, 600, top, 260, info.name);
+        for (i, line) in info.briefing.iter().enumerate() {
+            let y = top + 58 + i as i32 * 20;
+            ui::center(cv, w / 2, y, line, ui::SMALL, rgb(200, 215, 190));
+        }
         ui::center(
             cv,
             w / 2,
-            top + 82,
-            TIPS[self.tip],
-            ui::SMALL,
-            rgb(150, 180, 145),
+            top + 134,
+            info.goal,
+            ui::LABEL,
+            rgb(245, 225, 95),
         );
-        let (msg, color) = if progress >= 1.0 {
+        ui::center(
+            cv,
+            w / 2,
+            top + 166,
+            info.rule,
+            ui::SMALL,
+            rgb(255, 120, 105),
+        );
+        let progress = (self.elapsed / LOADING_SECS).min(1.0);
+        let bar = Rect::new(w / 2 - 270, top + 200, 540, 4);
+        cv.rect(bar.x, bar.y, bar.w, bar.h, rgb(24, 38, 28));
+        let done = (bar.w as f32 * progress) as i32;
+        cv.rect(bar.x, bar.y, done, bar.h, rgb(155, 235, 120));
+        if progress >= 1.0 {
             let pulse = 175 + (80.0 * (self.time * 4.5).sin().abs()) as u8;
-            (
-                "CLICK OR PRESS ANY KEY TO CONTINUE".to_string(),
-                rgb(pulse, 255, 155),
-            )
+            let msg = "CLICK OR PRESS ANY KEY TO CONTINUE";
+            ui::center(cv, w / 2, top + 226, msg, ui::SMALL, rgb(pulse, 255, 155));
+        }
+    }
+
+    fn draw_note(&self, cv: &mut Canvas) {
+        let (w, h) = cv.size();
+        cv.rect_alpha(0, 0, w, h, 0, 0.7);
+        let lines = wrap(self.note, 44);
+        let height = 92 + lines.len() as i32 * 22;
+        let top = h / 2 - height / 2;
+        let page = Rect::new(w / 2 - 220, top, 440, height);
+        cv.rect(page.x, page.y, page.w, page.h, rgb(196, 186, 160));
+        cv.circle(page.x + page.w - 4, page.y + 4, 17, rgb(110, 14, 10));
+        cv.circle(page.x + page.w - 24, page.y + 16, 5, rgb(110, 14, 10));
+        for (i, line) in lines.iter().enumerate() {
+            let y = top + 36 + i as i32 * 22;
+            ui::text(cv, page.x + 28, y, line, ui::LABEL, rgb(30, 22, 16));
+        }
+        ui::center(
+            cv,
+            w / 2,
+            top + height - 30,
+            "PRESS ANY KEY",
+            ui::SMALL,
+            rgb(110, 30, 24),
+        );
+    }
+
+    fn draw_ending(&self, cv: &mut Canvas) {
+        let (w, h) = cv.size();
+        cv.clear(rgb(6, 5, 5));
+        let found = self.store.data.notes.count_ones();
+        let (title, lines) = if found >= ENOUGH_NOTES {
+            ("YOU STAYED BEHIND", ENDING_TRUE)
         } else {
-            let percent = (progress * 100.0) as u32;
-            (format!("LOADING {percent}%"), rgb(150, 180, 145))
+            ("YOU CAME OUT", ENDING_ALONE)
         };
-        ui::center(cv, w / 2, top + 118, &msg, ui::SMALL, color);
+        let top = h / 2 - 150;
+        card(cv, 640, top, 340, title);
+        for (i, line) in lines.iter().enumerate() {
+            let y = top + 60 + i as i32 * 20;
+            ui::center(cv, w / 2, y, line, ui::SMALL, rgb(215, 215, 200));
+        }
+        let stats = format!(
+            "TOTAL {}    NOTES {found}/18    DEATHS {}",
+            clock(self.store.data.campaign_secs),
+            self.store.data.deaths
+        );
+        ui::center(cv, w / 2, top + 156, &stats, ui::SMALL, rgb(255, 242, 145));
+        if self.new_best {
+            let msg = "NEW FASTEST ESCAPE";
+            ui::center(cv, w / 2, top + 176, msg, ui::SMALL, rgb(150, 230, 160));
+        }
+        self.draw_buttons(cv);
     }
 
     fn draw_hud(&self, cv: &mut Canvas) {
@@ -945,7 +1326,7 @@ impl App {
         if p.holding_breath {
             stance += " [QUIET]";
         }
-        cv.rect_alpha(12, 12, 176, 80, 0, 0.6);
+        cv.rect_alpha(12, 12, 224, 100, 0, 0.6);
         ui::text(cv, 20, 18, &stance, ui::SMALL, color);
 
         let noise_color = if p.noise > 0.65 {
@@ -960,20 +1341,57 @@ impl App {
         } else {
             rgb(110, 225, 245)
         };
+        let battery_color = if p.battery < 0.2 {
+            rgb(255, 85, 75)
+        } else {
+            rgb(255, 242, 145)
+        };
         for (y, name, value, color) in [
             (36, "NOISE", p.noise, noise_color),
             (52, "STAMINA", p.stamina, stamina_color),
+            (68, "BATTERY", p.battery, battery_color),
         ] {
             ui::text(cv, 20, y, name, ui::SMALL, rgb(190, 205, 185));
             cv.rect(80, y + 4, 100, 5, rgb(34, 46, 40));
-            cv.rect(80, y + 4, (100.0 * value) as i32, 5, color);
+            cv.rect(80, y + 4, (100.0 * value).round() as i32, 5, color);
+            let percent = format!("{:3}%", (value * 100.0).round());
+            ui::text(cv, 188, y, &percent, ui::SMALL, color);
         }
-        let (light, color) = if p.flashlight {
-            ("[F] LIGHT ON", rgb(255, 242, 145))
+        let carried = format!(
+            "[F] LIGHT {}   [G] BOTTLES {}",
+            if p.flashlight { "ON" } else { "OFF" },
+            self.bottles
+        );
+        ui::text(cv, 20, 88, &carried, ui::SMALL, rgb(200, 210, 190));
+
+        let (done, all) = self.progress();
+        let goal = if done == all {
+            "REACH THE GREEN DOOR".to_string()
         } else {
-            ("[F] LIGHT OFF", rgb(145, 155, 145))
+            format!("{} {done}/{all}", self.chapter_info().objective)
         };
-        ui::text(cv, 20, 70, light, ui::SMALL, color);
+        boxed(cv, 12, &goal, rgb(245, 225, 95));
+
+        if let Some((_, kind)) = self.nearby() {
+            let prompt = match kind {
+                Item::Objective => self.chapter_info().prompt,
+                Item::Battery => "[E] TAKE BATTERY",
+                Item::Bottle => "[E] TAKE BOTTLE",
+                Item::Note => "[E] READ NOTE",
+            };
+            boxed(cv, h / 2 + 40, prompt, rgb(230, 245, 215));
+        }
+        if self.hold > 0.0 {
+            let part = self.hold / self.chapter_info().hold;
+            cv.rect(w / 2 - 60, h / 2 + 72, 120, 6, rgb(40, 10, 8));
+            cv.rect(
+                w / 2 - 60,
+                h / 2 + 72,
+                (120.0 * part) as i32,
+                6,
+                rgb(255, 140, 40),
+            );
+        }
 
         let timer = clock(self.run_time);
         let tw = ui::width(&timer, ui::LABEL);
@@ -983,7 +1401,7 @@ impl App {
         cv.circle(w / 2, h / 2, 3, 0);
         cv.circle(w / 2, h / 2, 1, rgb(215, 245, 190));
         if !self.captured {
-            boxed(cv, 14, "CLICK TO LOCK MOUSE", rgb(245, 220, 85));
+            boxed(cv, 44, "CLICK TO LOCK MOUSE", rgb(245, 220, 85));
         }
         if self.banner.1 > 0.0 {
             let color = if self.banner.0.contains("FOUND") {
@@ -995,7 +1413,7 @@ impl App {
         }
         // The key list is only needed while getting started.
         if self.run_time < 12.0 {
-            let controls = "WASD move   Shift run   C crouch   Alt breath   F light   Esc pause";
+            let controls = "WASD move  Shift run  C crouch  Alt breath  E use  G throw  F light";
             ui::center(cv, w / 2, h - 24, controls, ui::SMALL, rgb(190, 210, 175));
         }
     }
@@ -1006,6 +1424,11 @@ impl App {
         let done = elapsed >= DEATH_SECS;
         let (cw, ch) = cv.size();
         let (w, h) = (cw as f32, ch as f32);
+        // Its face fills the screen before anything else.
+        if elapsed < 1.1 {
+            face(cv, self.entity.kind, self.time, 0.7 + elapsed * 0.7);
+            return;
+        }
         let mut rng = fastrand::Rng::with_seed(66609);
         let mut range = move |a: f32, b: f32| a + rng.f32() * (b - a);
 
@@ -1067,12 +1490,19 @@ impl App {
         cv.rect_alpha(0, border, border, ch - 2 * border, dark, alpha);
         cv.rect_alpha(cw - border, border, border, ch - 2 * border, dark, alpha);
 
-        let msg = if elapsed < 1.5 {
-            "IT HAS YOUR RIBS"
-        } else if elapsed < 3.0 {
-            "DON'T SCREAM. NOTHING CAN HEAR YOU."
-        } else {
-            "SUBJECT #04912 - BIOLOGICAL INTEGRITY: 0%"
+        let msg = match (self.entity.kind, elapsed < 2.8) {
+            (Kind::Listener, true) => "IT IS EATING YOUR VOICE FIRST",
+            (Kind::Listener, false) => "YOU WERE SO LOUD.",
+            (Kind::Nurse, true) => "SHE TAKES YOUR EYELIDS",
+            (Kind::Nurse, false) => "NOW YOU WILL NEVER LOOK AWAY.",
+            (Kind::Mother, true) => "SHE FOLDS YOU INTO HERSELF",
+            (Kind::Mother, false) => "YOU ARE ALREADY FORGETTING YOUR NAME.",
+            (Kind::Drowned, true) => "IT PULLS YOU UNDER",
+            (Kind::Drowned, false) => "THE WATER KEEPS YOUR SHAPE.",
+            (Kind::Echo, true) => "IT STEPS INTO YOU",
+            (Kind::Echo, false) => "IT WALKS ON. YOU DO NOT.",
+            (Kind::Moth, true) => "IT FOLDS ITS WINGS AROUND THE LIGHT",
+            (Kind::Moth, false) => "THE LAMP GOES OUT.",
         };
         // Every third tick is blanked, so the caption flickers.
         if !((elapsed * 14.0) as u32).is_multiple_of(3) || progress > 0.85 {
@@ -1088,60 +1518,67 @@ impl App {
         }
 
         if done {
-            let panel = Rect::new(cw / 2 - 200, ch / 2 - 64, 400, 128);
+            let panel = Rect::new(cw / 2 - 150, ch / 2 - 62, 300, 144);
             ui::panel(cv, panel, rgb(14, 2, 2), 0.95, rgb(235, 35, 35), 2);
-            for (dy, text, size, color) in [
-                (18, "CONSUMED BY THE DARK", ui::TITLE, rgb(255, 55, 50)),
-                (
-                    62,
-                    "[R] or click to wake up again",
-                    ui::LABEL,
-                    rgb(245, 225, 220),
-                ),
-                (
-                    94,
-                    "[M] or [ESC] for main menu",
-                    ui::SMALL,
-                    rgb(195, 155, 150),
-                ),
-            ] {
-                ui::center(cv, cw / 2, panel.y + dy, text, size, color);
-            }
+            let title = rgb(255, 55, 50);
+            ui::center(cv, cw / 2, panel.y + 18, "YOU DIED", ui::TITLE, title);
+            self.draw_buttons(cv);
         }
     }
 
     fn draw_escaped(&self, cv: &mut Canvas) {
         let (w, h) = cv.size();
-        cv.clear(rgb(214, 224, 196));
-        for x in (0..w).step_by(48) {
-            cv.rect(x, 0, 2, h, rgb(200, 212, 182));
-        }
+        cv.clear(rgb(8, 6, 6));
         let top = h / 2 - 140;
-        card(cv, 440, top, 280, "YOU WOKE UP");
-        let best = match self.store.data.best_escape_secs {
-            Some(_) if self.new_best => "NEW FASTEST ESCAPE".to_string(),
-            Some(b) => format!("FASTEST ESCAPE    {}", clock(b)),
-            None => String::new(),
-        };
-        let time = format!("TIME IN LEVEL 0   {}", clock(self.run_time));
-        for (dy, text, color) in [
-            (
-                58,
-                "The green door opened onto your own bedroom.",
-                rgb(215, 232, 205),
-            ),
-            (78, "The hum has almost stopped.", rgb(215, 232, 205)),
-            (116, time.as_str(), rgb(255, 242, 145)),
-            (140, best.as_str(), rgb(150, 210, 160)),
-        ] {
-            ui::center(cv, w / 2, top + dy, text, ui::SMALL, color);
+        card(cv, 440, top, 290, "THE DOOR OPENS DOWNWARD");
+        let (done, all) = self.progress();
+        let found = self.store.data.notes >> (self.chapter * 3) & 7;
+        for (i, (name, value)) in [
+            ("TIME", clock(self.run_time)),
+            (self.chapter_info().objective, format!("{done}/{all}")),
+            ("NOTES FOUND", format!("{}/3", found.count_ones())),
+            ("TIMES SPOTTED", self.spotted.to_string()),
+            ("TOTAL DEATHS", self.store.data.deaths.to_string()),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let y = top + 58 + i as i32 * 22;
+            ui::text(cv, w / 2 - 130, y, name, ui::LABEL, rgb(170, 190, 160));
+            let x = w / 2 + 130 - ui::width(&value, ui::LABEL);
+            ui::text(cv, x, y, &value, ui::LABEL, rgb(255, 242, 145));
         }
         self.draw_buttons(cv);
     }
 
-    pub const SCENES: [&'static str; 19] = [
-        "menu", "settings", "intro", "house", "desk", "snake", "corrupt", "crash", "bed", "wake",
-        "pickup", "loading", "game", "entity", "hunt", "pause", "death", "gameover", "escaped",
+    pub const SCENES: [&'static str; 27] = [
+        "menu",
+        "settings",
+        "intro",
+        "walk",
+        "watcher",
+        "door",
+        "loading",
+        "game",
+        "entity",
+        "hunt",
+        "pause",
+        "death",
+        "gameover",
+        "escaped",
+        "baths",
+        "drowned",
+        "ward",
+        "nurse",
+        "archive",
+        "echo",
+        "nest",
+        "mother",
+        "roots",
+        "moth",
+        "note",
+        "ending",
+        "jumpscare",
     ];
 
     /// Jumps to a named moment, for screenshots.
@@ -1155,7 +1592,13 @@ impl App {
             app.enter_game();
             app.banner.1 = 0.0;
             app.captured = true;
-            app.player.pos = app.level.cell_to_world((1, 1));
+            // Somewhere with a clear view two cells to the east.
+            let spot = (1..app.level.rows - 1)
+                .flat_map(|r| (1..app.level.cols - 3).map(move |c| (c, r)))
+                .find(|&(c, r)| (0..3).all(|i| app.level.walkable(c + i, r)))
+                .unwrap_or((1, 1));
+            app.player.pos = app.level.cell_to_world(spot);
+            app.player.yaw = FRAC_PI_2;
             app.entity.pos = (app.player.pos.0 + 4.6, app.player.pos.1);
             app.entity.yaw = -FRAC_PI_2;
             app.entity.dread = 0.4;
@@ -1163,19 +1606,10 @@ impl App {
         match name {
             "menu" => {}
             "settings" => self.show(Screen::Settings),
-            "intro" => story(self, Stage::IntroText, 4.6),
-            "house" => story(self, Stage::SkyToHouse, 3.6),
-            "desk" => story(self, Stage::Desk, 1.0),
-            "snake" => story(self, Stage::Snake, 0.0),
-            "corrupt" => {
-                story(self, Stage::Snake, 0.0);
-                self.story.snake.corruption = 3;
-                self.story.snake.score = 6;
-            }
-            "crash" => story(self, Stage::PcCrash, 0.3),
-            "bed" => story(self, Stage::GoToBed, 1.5),
-            "wake" => story(self, Stage::WakeUp, 3.0),
-            "pickup" => story(self, Stage::Flashlight, 0.5),
+            "intro" => story(self, Stage::Words, 2.2),
+            "walk" => story(self, Stage::Walk, 8.6),
+            "watcher" => story(self, Stage::Watcher, 3.4),
+            "door" => story(self, Stage::Door, 7.4),
             "loading" => {
                 self.screen = Screen::Loading;
                 self.elapsed = LOADING_SECS;
@@ -1190,7 +1624,7 @@ impl App {
                 encounter(self);
                 self.entity.state = crate::entity::State::Hunt;
                 self.entity.dread = 0.9;
-                self.banner = ("IT FOUND YOU. SHIFT TO RUN!".into(), 2.0);
+                self.banner = ("IT FOUND YOU. RUN.".into(), 2.0);
             }
             "pause" => {
                 encounter(self);
@@ -1202,11 +1636,41 @@ impl App {
                 self.screen = Screen::Death;
                 self.elapsed = if name == "death" { 1.3 } else { DEATH_SECS };
             }
+            "baths" | "ward" | "archive" | "nest" | "roots" => {
+                let names = ["baths", "ward", "archive", "nest", "roots"];
+                let index = names.iter().position(|&n| n == name).unwrap_or(0);
+                self.load_chapter(index + 1);
+                self.enter_game();
+                self.captured = true;
+            }
+            "drowned" | "nurse" | "echo" | "mother" | "moth" => {
+                let names = ["drowned", "nurse", "echo", "mother", "moth"];
+                let index = names.iter().position(|&n| n == name).unwrap_or(0);
+                self.load_chapter(index + 1);
+                encounter(self);
+                // The Echo has to have been born to be looked at.
+                self.entity.force_present();
+            }
+            "note" => {
+                encounter(self);
+                self.note = CHAPTERS[0].notes[0];
+                self.screen = Screen::Note;
+            }
+            "ending" => {
+                self.load_chapter(CHAPTERS.len() - 1);
+                self.screen = Screen::Ending;
+                self.store.data.notes = 0x3FFFF;
+                self.store.data.campaign_secs = 903.0;
+            }
+            "jumpscare" => {
+                encounter(self);
+                self.screen = Screen::Death;
+                self.elapsed = 0.6;
+            }
             "escaped" => {
                 self.screen = Screen::Escaped;
                 self.run_time = 137.0;
-                self.new_best = true;
-                self.store.data.best_escape_secs = Some(137.0);
+                self.taken = vec![true; self.level.items.len()];
             }
             other => {
                 return Err(format!(
@@ -1260,4 +1724,171 @@ fn slash(cv: &mut Canvas, a: (f32, f32), b: (f32, f32), width: f32, color: u32) 
         ],
         color,
     );
+}
+
+fn wrap(text: &str, width: usize) -> Vec<String> {
+    let mut lines = vec![String::new()];
+    for word in text.split_whitespace() {
+        let line = lines.last_mut().expect("starts with one line");
+        if !line.is_empty() && line.len() + word.len() >= width {
+            lines.push(word.to_string());
+        } else {
+            if !line.is_empty() {
+                line.push(' ');
+            }
+            line.push_str(word);
+        }
+    }
+    lines
+}
+
+/// A monster's face, pushed right up against the screen. `zoom` 1 fills it.
+fn face(cv: &mut Canvas, kind: Kind, time: f32, zoom: f32) {
+    let (w, h) = cv.size();
+    let unit = h as f32 / 100.0 * zoom;
+    let shake = (
+        ((time * 71.0).sin() * 1.6 * unit) as i32,
+        ((time * 89.0).cos() * 1.3 * unit) as i32,
+    );
+    let at = |x: f32, y: f32| {
+        (
+            w / 2 + (x * unit) as i32 + shake.0,
+            h / 2 + (y * unit) as i32 + shake.1,
+        )
+    };
+    let size = |r: f32| (r * unit) as i32;
+    let oval = |cv: &mut Canvas, x: f32, y: f32, rx: f32, ry: f32, color: u32| {
+        let points: Vec<(i32, i32)> = (0..28)
+            .map(|i| {
+                let a = i as f32 / 28.0 * std::f32::consts::TAU;
+                // Ragged, not round.
+                let k = 1.0 + 0.07 * (i as f32 * 7.3).sin();
+                at(x + a.cos() * rx * k, y + a.sin() * ry * k)
+            })
+            .collect();
+        cv.poly(&points, color);
+    };
+    cv.rect_alpha(0, 0, w, h, rgb(10, 0, 0), 0.82);
+    let (skin, raw, bone, black) = match kind {
+        Kind::Listener => (rgb(120, 82, 66), rgb(140, 8, 6), rgb(222, 205, 165), 0),
+        Kind::Nurse => (rgb(176, 184, 168), rgb(130, 6, 6), rgb(225, 225, 205), 0),
+        Kind::Mother => (rgb(170, 92, 76), rgb(150, 4, 4), rgb(232, 214, 170), 0),
+        Kind::Drowned => (rgb(96, 128, 134), rgb(26, 50, 56), rgb(190, 200, 180), 0),
+        Kind::Echo => (rgb(150, 136, 124), rgb(90, 10, 10), rgb(225, 218, 200), 0),
+        Kind::Moth => (rgb(96, 80, 60), rgb(40, 26, 16), rgb(214, 190, 140), 0),
+    };
+    oval(cv, 0.0, 0.0, 36.0, 48.0, skin);
+    // Teeth ringing an open mouth.
+    let teeth = |cv: &mut Canvas, y: f32, rx: f32, ry: f32| {
+        oval(cv, 0.0, y, rx + 2.0, ry + 2.0, raw);
+        oval(cv, 0.0, y, rx, ry, black);
+        for i in 0..13 {
+            let x = -rx * 0.92 + i as f32 * rx * 0.153;
+            let edge = ry * (1.0 - (x / rx).powi(2)).max(0.0).sqrt();
+            let long = 3.0 + (i as f32 * 5.1).sin().abs() * 5.0;
+            for (from, to) in [(y - edge, y - edge + long), (y + edge, y + edge - long)] {
+                cv.poly(&[at(x - 1.3, from), at(x + 1.3, from), at(x, to)], bone);
+            }
+        }
+    };
+    match kind {
+        Kind::Listener => {
+            for side in [-1.0f32, 1.0] {
+                oval(cv, side * 46.0, -16.0, 13.0, 28.0, skin);
+                oval(cv, side * 45.0, -16.0, 6.0, 17.0, raw);
+                // Skin grown over where the eyes were, stitched shut.
+                for i in 0..6 {
+                    let x = side * (8.0 + i as f32 * 3.4);
+                    let (a, b) = (at(x, -24.0), at(x + 1.0, -17.0));
+                    cv.line(a.0, a.1, b.0, b.1, black);
+                }
+                let (a, b) = (at(side * 7.0, -20.0), at(side * 28.0, -21.0));
+                cv.line(a.0, a.1, b.0, b.1, raw);
+            }
+            teeth(cv, 17.0, 27.0, 25.0);
+        }
+        Kind::Nurse => {
+            for i in 0..5 {
+                let y = -42.0 + i as f32 * 9.0;
+                let (a, b) = (at(-34.0, y), at(34.0, y + 5.0));
+                cv.line(a.0, a.1, b.0, b.1, rgb(90, 95, 85));
+            }
+            oval(cv, 14.0, -14.0, 13.0, 10.0, rgb(235, 232, 215));
+            let (x, y) = at(14.0, -14.0);
+            cv.circle(x, y, size(2.2), black);
+            oval(cv, -15.0, -13.0, 10.0, 7.0, black);
+            for dx in [-20.0, -15.0, -11.0, 18.0] {
+                cv.poly(&[at(dx, -9.0), at(dx + 2.0, -9.0), at(dx + 1.0, 22.0)], raw);
+            }
+            teeth(cv, 24.0, 17.0, 9.0);
+        }
+        Kind::Drowned => {
+            for side in [-1.0f32, 1.0] {
+                oval(cv, side * 15.0, -15.0, 10.0, 8.0, rgb(214, 232, 226));
+            }
+            for i in 0..11 {
+                let x = -34.0 + i as f32 * 6.8;
+                let long = 10.0 + (i as f32 * 2.7).sin().abs() * 40.0;
+                cv.poly(
+                    &[at(x, -46.0), at(x + 2.4, -46.0), at(x + 1.0, -46.0 + long)],
+                    rgb(10, 34, 22),
+                );
+            }
+            oval(cv, 0.0, 22.0, 13.0, 20.0, black);
+        }
+        Kind::Echo => {
+            // No face at all, only a mouth opening where one should be.
+            for side in [-1.0f32, 1.0] {
+                let (a, b) = (at(side * 8.0, -14.0), at(side * 24.0, -15.0));
+                cv.line(a.0, a.1, b.0, b.1, raw);
+            }
+            oval(
+                cv,
+                0.0,
+                14.0,
+                5.0 + (time * 3.0).sin().abs() * 3.0,
+                30.0,
+                black,
+            );
+        }
+        Kind::Moth => {
+            for side in [-1.0f32, 1.0] {
+                oval(cv, side * 20.0, -12.0, 17.0, 20.0, rgb(30, 14, 6));
+                for i in 0..14 {
+                    let a = i as f32 * 2.4;
+                    let r = (i as f32 / 14.0).sqrt() * 14.0;
+                    let (x, y) = at(side * 20.0 + a.cos() * r, -12.0 + a.sin() * r);
+                    cv.circle(x, y, size(1.1), rgb(255, 180, 40));
+                }
+                cv.poly(
+                    &[
+                        at(side * 4.0, 14.0),
+                        at(side * 18.0, 30.0),
+                        at(side * 2.0, 44.0),
+                        at(side * 9.0, 30.0),
+                    ],
+                    bone,
+                );
+                let (a, b) = (at(side * 8.0, -34.0), at(side * 48.0, -62.0));
+                cv.line(a.0, a.1, b.0, b.1, bone);
+            }
+            teeth(cv, 24.0, 7.0, 6.0);
+        }
+        Kind::Mother => {
+            for (x, y, r) in [
+                (-18.0, -24.0, 8.0),
+                (14.0, -28.0, 6.0),
+                (-3.0, -12.0, 5.0),
+                (24.0, -10.0, 7.0),
+                (-28.0, -5.0, 4.5),
+                (6.0, -38.0, 4.0),
+                (-12.0, -40.0, 3.0),
+            ] {
+                oval(cv, x, y, r, r * 0.8, rgb(245, 205, 90));
+                let (cx, cy) = at(x, y);
+                cv.circle(cx, cy, size(r * 0.34), black);
+            }
+            teeth(cv, 20.0, 29.0, 19.0);
+        }
+    }
 }
