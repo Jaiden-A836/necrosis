@@ -1,0 +1,18 @@
+[package]
+name = "liminal-backrooms"
+version = "1.0.0"
+edition = "2021"
+description = "First-person stealth horror in Backrooms Level 0, drawn as ASCII through a CRT"
+license = "MIT"
+
+[dependencies]
+minifb = "0.28"
+font8x8 = "0.3"
+png = "0.17"
+cpal = "0.17"
+fastrand = "2"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+[profile.dev]
+opt-level = 2
