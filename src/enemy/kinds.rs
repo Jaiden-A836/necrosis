@@ -156,11 +156,17 @@ impl Kind {
                 ..s("Orderly", 280.0, 0.9, 2.3, 26.0, 10.0, 14.0, 4)
             },
             Kind::Riot => Spec {
-                traits: Traits { armoured: true, ..NO },
+                traits: Traits {
+                    armoured: true,
+                    ..NO
+                },
                 ..s("Riot officer", 170.0, 0.9, 2.1, 18.0, 11.0, 14.0, 1)
             },
             Kind::Screamer => Spec {
-                traits: Traits { screams: true, ..NO },
+                traits: Traits {
+                    screams: true,
+                    ..NO
+                },
                 ..s("Screamer", 70.0, 0.8, 1.6, 8.0, 12.0, 22.0, 0)
             },
             Kind::Bloater => Spec {
@@ -218,7 +224,11 @@ impl Kind {
                 ..s("Flayed", 140.0, 1.0, 4.6, 24.0, 0.0, 30.0, 0)
             },
             Kind::Drowned => Spec {
-                traits: Traits { grabs: true, aquatic: true, ..NO },
+                traits: Traits {
+                    grabs: true,
+                    aquatic: true,
+                    ..NO
+                },
                 ..s("Drowned", 110.0, 1.0, 2.6, 16.0, 5.0, 18.0, 1)
             },
             Kind::Lurcher => Spec {
@@ -230,41 +240,65 @@ impl Kind {
                 radius: 0.75,
                 reach: 1.9,
                 grafts: 3,
-                traits: Traits { grabs: true, screams: true, ..NO },
+                traits: Traits {
+                    grabs: true,
+                    screams: true,
+                    ..NO
+                },
                 ..s("Choir", 320.0, 0.7, 1.7, 28.0, 10.0, 20.0, 4)
             },
             Kind::Warden => Spec {
                 radius: 0.55,
                 reach: 1.9,
-                traits: Traits { hunts_you: true, ..NO },
+                traits: Traits {
+                    hunts_you: true,
+                    ..NO
+                },
                 ..s("The Warden", 520.0, 1.5, 2.9, 30.0, 40.0, 40.0, 4)
             },
             Kind::Surgeon => Spec {
                 radius: 0.6,
                 reach: 2.1,
                 grafts: 3,
-                traits: Traits { boss: true, leaps: true, ..NO },
+                traits: Traits {
+                    boss: true,
+                    leaps: true,
+                    ..NO
+                },
                 ..s("The Surgeon", 500.0, 1.2, 3.4, 26.0, 40.0, 40.0, 2)
             },
             Kind::Eel => Spec {
                 radius: 0.8,
                 reach: 2.4,
                 grafts: 3,
-                traits: Traits { boss: true, aquatic: true, ..NO },
+                traits: Traits {
+                    boss: true,
+                    aquatic: true,
+                    ..NO
+                },
                 ..s("The Eel", 600.0, 1.6, 3.6, 28.0, 40.0, 40.0, 5)
             },
             Kind::Mother => Spec {
                 radius: 0.9,
                 reach: 2.4,
                 grafts: 3,
-                traits: Traits { boss: true, breeds: true, screams: true, ..NO },
+                traits: Traits {
+                    boss: true,
+                    breeds: true,
+                    screams: true,
+                    ..NO
+                },
                 ..s("The Mother", 800.0, 0.6, 1.3, 30.0, 40.0, 40.0, 4)
             },
             Kind::PatientZero => Spec {
                 radius: 0.5,
                 reach: 1.9,
                 grafts: 3,
-                traits: Traits { boss: true, leaps: true, ..NO },
+                traits: Traits {
+                    boss: true,
+                    leaps: true,
+                    ..NO
+                },
                 ..s("Patient Zero", 420.0, 1.1, 3.2, 26.0, 40.0, 40.0, 0)
             },
         }
@@ -282,11 +316,20 @@ impl Kind {
             [0.44, 0.42, 0.38],
         ]);
         let mut l = Look::human(shirt, trousers);
-        let pallor = [[0.66, 0.70, 0.60], [0.60, 0.62, 0.62], [0.72, 0.66, 0.54], [0.50, 0.52, 0.48]];
+        let pallor = [
+            [0.66, 0.70, 0.60],
+            [0.60, 0.62, 0.62],
+            [0.72, 0.66, 0.54],
+            [0.50, 0.52, 0.48],
+        ];
         l.skin.tint *= glam::Vec3::from_array(pallor[seed as usize % pallor.len()]);
         let gown = Skin::new(Tex::Gown, [0.62, 0.62, 0.6]).span(0.6);
-        let flesh = Skin::new(Tex::Flesh, [0.85, 0.75, 0.70]).gloss(0.35).span(0.6);
-        let raw = Skin::new(Tex::Muscle, [0.72, 0.6, 0.58]).gloss(0.45).span(0.3);
+        let flesh = Skin::new(Tex::Flesh, [0.85, 0.75, 0.70])
+            .gloss(0.35)
+            .span(0.6);
+        let raw = Skin::new(Tex::Muscle, [0.72, 0.6, 0.58])
+            .gloss(0.45)
+            .span(0.3);
         let scrubs = |c| Skin::new(Tex::Cloth, c).span(0.6);
         match self {
             Kind::Patient => {
@@ -296,7 +339,11 @@ impl Kind {
                 }
             }
             Kind::Staff => {
-                l.top = scrubs(pick(&[[0.25, 0.50, 0.48], [0.50, 0.52, 0.50], [0.24, 0.36, 0.58]]));
+                l.top = scrubs(pick(&[
+                    [0.25, 0.50, 0.48],
+                    [0.50, 0.52, 0.50],
+                    [0.24, 0.36, 0.58],
+                ]));
                 l.legs = scrubs([0.22, 0.42, 0.42]);
             }
             Kind::Police | Kind::Riot => {
@@ -334,7 +381,10 @@ impl Kind {
             }
             Kind::Bloater => {
                 l.girth = 2.1;
-                l.top = Skin::new(Tex::Graft, [0.75, 0.85, 0.55]).gloss(1.0).glow(0.08).span(0.5);
+                l.top = Skin::new(Tex::Graft, [0.75, 0.85, 0.55])
+                    .gloss(1.0)
+                    .glow(0.08)
+                    .span(0.5);
                 l.hair = false;
             }
             Kind::Bloomed => {
@@ -349,7 +399,9 @@ impl Kind {
                 l.hair = false;
             }
             Kind::Regrown => {
-                l.skin = Skin::new(Tex::Muscle, [0.8, 0.55, 0.5]).gloss(0.5).span(0.45);
+                l.skin = Skin::new(Tex::Muscle, [0.8, 0.55, 0.5])
+                    .gloss(0.5)
+                    .span(0.45);
                 l.top = l.skin;
                 l.hair = false;
             }
@@ -359,7 +411,9 @@ impl Kind {
             }
             Kind::Hound | Kind::SplitHound => {
                 l.plan = Plan::Quad;
-                l.skin = Skin::new(Tex::Flesh, [0.36, 0.28, 0.24]).gloss(0.4).span(0.4);
+                l.skin = Skin::new(Tex::Flesh, [0.36, 0.28, 0.24])
+                    .gloss(0.4)
+                    .span(0.4);
                 l.bloomed = self == Kind::SplitHound;
             }
             Kind::Rats => {
@@ -374,8 +428,12 @@ impl Kind {
             }
             Kind::Weaver => {
                 l.plan = Plan::Ceiling;
-                l.skin = Skin::new(Tex::Vinyl, [0.26, 0.16, 0.14]).gloss(0.85).span(0.5);
-                l.top = Skin::new(Tex::Metal, [0.35, 0.22, 0.18]).gloss(0.8).span(0.3);
+                l.skin = Skin::new(Tex::Vinyl, [0.26, 0.16, 0.14])
+                    .gloss(0.85)
+                    .span(0.5);
+                l.top = Skin::new(Tex::Metal, [0.35, 0.22, 0.18])
+                    .gloss(0.8)
+                    .span(0.3);
             }
             Kind::Flayed => {
                 l.skin = raw;
@@ -387,7 +445,9 @@ impl Kind {
                 l.scale = 1.05;
             }
             Kind::Drowned => {
-                l.skin = Skin::new(Tex::Flesh, [0.45, 0.62, 0.62]).gloss(0.95).span(0.6);
+                l.skin = Skin::new(Tex::Flesh, [0.45, 0.62, 0.62])
+                    .gloss(0.95)
+                    .span(0.6);
                 l.top = scrubs([0.14, 0.22, 0.22]).gloss(0.8);
                 l.girth = 1.15;
                 l.hair = false;
@@ -407,7 +467,9 @@ impl Kind {
             Kind::Warden => {
                 l.scale = 1.32;
                 l.girth = 1.35;
-                l.top = Skin::new(Tex::Vinyl, [0.11, 0.10, 0.09]).gloss(0.55).span(0.6);
+                l.top = Skin::new(Tex::Vinyl, [0.11, 0.10, 0.09])
+                    .gloss(0.55)
+                    .span(0.6);
                 l.legs = l.top;
                 l.skin.tint *= 0.65;
                 l.hair = false;
@@ -423,18 +485,26 @@ impl Kind {
             Kind::Eel => {
                 l.plan = Plan::Serpent;
                 l.scale = 1.45;
-                l.skin = Skin::new(Tex::Flesh, [0.35, 0.42, 0.38]).gloss(1.0).span(0.7);
+                l.skin = Skin::new(Tex::Flesh, [0.35, 0.42, 0.38])
+                    .gloss(1.0)
+                    .span(0.7);
             }
             Kind::Mother => {
                 l.plan = Plan::Fused;
                 l.scale = 1.55;
-                l.skin = Skin::new(Tex::Graft, [1.1, 0.9, 0.85]).gloss(0.9).glow(0.05).span(0.7);
+                l.skin = Skin::new(Tex::Graft, [1.1, 0.9, 0.85])
+                    .gloss(0.9)
+                    .glow(0.05)
+                    .span(0.7);
                 l.legs = raw;
             }
             Kind::PatientZero => {
                 l.scale = 1.12;
                 l.girth = 0.8;
-                l.skin = Skin::new(Tex::Flesh, [1.15, 1.1, 1.1]).gloss(0.5).glow(0.05).span(0.6);
+                l.skin = Skin::new(Tex::Flesh, [1.15, 1.1, 1.1])
+                    .gloss(0.5)
+                    .glow(0.05)
+                    .span(0.6);
                 l.top = gown;
                 l.legs = l.skin;
                 l.hair = true;

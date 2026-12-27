@@ -256,10 +256,7 @@ impl Mesh {
                 // The seam runs up the back.
                 let (s, c) = (TAU * i as f32 / around as f32).sin_cos();
                 let (p, tint, gloss) = shape(Vec3::new(s * wide, y, c * wide));
-                let uv = Vec2::new(
-                    2.0 * i as f32 / around as f32,
-                    j as f32 / down as f32,
-                );
+                let uv = Vec2::new(2.0 * i as f32 / around as f32, j as f32 / down as f32);
                 let mut v = skin.vertex(p, Vec3::ZERO, uv);
                 v.tint *= tint;
                 v.gloss = gloss;
@@ -268,7 +265,7 @@ impl Mesh {
         }
         let start = self.indices.len();
         self.grid(base as u32, around, down);
-let ends = [base, self.vertices.len() - 1].map(|i| self.vertices[i].pos);
+        let ends = [base, self.vertices.len() - 1].map(|i| self.vertices[i].pos);
         self.face_out(start, ends[0].midpoint(ends[1]));
         self.smooth(base, start);
     }

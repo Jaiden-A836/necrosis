@@ -197,10 +197,8 @@ fn texel(tex: Tex, p: Vec2) -> (Vec3, f32) {
         }
         Tex::Flesh => {
             let blotch = cloud(p, 4, 71);
-            let pale = Vec3::new(0.74, 0.68, 0.56).lerp(
-                Vec3::new(0.50, 0.44, 0.40),
-                smooth(0.35, 0.75, blotch),
-            );
+            let pale = Vec3::new(0.74, 0.68, 0.56)
+                .lerp(Vec3::new(0.50, 0.44, 0.40), smooth(0.35, 0.75, blotch));
             let bruise = smooth(0.54, 0.74, cloud(p, 3, 72));
             let c = pale.lerp(Vec3::new(0.38, 0.24, 0.30), bruise * 0.65);
             let c = c.lerp(Vec3::new(0.22, 0.14, 0.24), veins(p, 5, 0.022, 73) * 0.6);
@@ -224,7 +222,10 @@ fn texel(tex: Tex, p: Vec2) -> (Vec3, f32) {
             let stain = smooth(0.50, 0.78, dirt);
             let c = grey(weave - fold + grain * 0.05) * (1.0 - stain * 0.4);
             let blood = smooth(0.60, 0.68, cloud(p, 5, 92));
-            (c.lerp(Vec3::new(0.30, 0.02, 0.02), blood * 0.85), 0.2 + blood * 0.4)
+            (
+                c.lerp(Vec3::new(0.30, 0.02, 0.02), blood * 0.85),
+                0.2 + blood * 0.4,
+            )
         }
         Tex::Gown => {
             let (cloth, _) = texel(Tex::Cloth, p);
@@ -251,7 +252,10 @@ fn texel(tex: Tex, p: Vec2) -> (Vec3, f32) {
             let crease = veins(p, 5, 0.02, 111);
             let split = smooth(0.70, 0.73, cloud(p, 4, 112));
             let c = grey(0.80 - crease * 0.3 + grain * 0.04);
-            (c.lerp(Vec3::new(0.70, 0.58, 0.32), split), 0.8 - split * 0.7)
+            (
+                c.lerp(Vec3::new(0.70, 0.58, 0.32), split),
+                0.8 - split * 0.7,
+            )
         }
         Tex::Graft => {
             let lumps = cloud(p, 7, 121);
@@ -327,7 +331,10 @@ fn texel(tex: Tex, p: Vec2) -> (Vec3, f32) {
             let drag = noise(Vec2::new(p.x, 0.0), 40, 181) * smooth(0.36, 0.5, p.y);
             let run = drag * smooth(1.0, 0.5, p.y) * f32::from((p.x - 0.5).abs() < 0.15);
             let patchy = 0.55 + cloud(p, 9, 182) * 0.6;
-            (Vec3::new(0.25, 0.012, 0.010), (hit.max(run) * patchy).min(0.95))
+            (
+                Vec3::new(0.25, 0.012, 0.010),
+                (hit.max(run) * patchy).min(0.95),
+            )
         }
     }
 }
@@ -356,7 +363,8 @@ fn shrink(pixels: &[[u8; 4]], size: usize) -> Vec<[u8; 4]> {
     (0..half * half)
         .map(|i| {
             let (x, y) = (i % half * 2, i / half * 2);
-            let four = [(0, 0), (1, 0), (0, 1), (1, 1)].map(|(a, b)| pixels[(y + b) * size + x + a]);
+            let four =
+                [(0, 0), (1, 0), (0, 1), (1, 1)].map(|(a, b)| pixels[(y + b) * size + x + a]);
             [0, 1, 2, 3].map(|k| (four.iter().map(|p| u32::from(p[k])).sum::<u32>() / 4) as u8)
         })
         .collect()

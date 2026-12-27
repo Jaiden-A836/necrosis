@@ -94,7 +94,14 @@ impl Wounds {
     }
 
     /// `luck` is a roll in 0..1; `heavy` hits can kill an exposed Graft outright.
-    pub fn hit(&mut self, part: Part, damage: f32, stopping: f32, heavy: bool, luck: f32) -> Outcome {
+    pub fn hit(
+        &mut self,
+        part: Part,
+        damage: f32,
+        stopping: f32,
+        heavy: bool,
+        luck: f32,
+    ) -> Outcome {
         if self.dead {
             return Outcome::Nothing;
         }
@@ -115,7 +122,10 @@ impl Wounds {
             }
         }
         // Anything that lands on a downed body with its Graft hanging out ends it.
-        if self.down.is_some() && !self.shows_grafts() && matches!(part, Part::Head | Part::Torso | Part::Graft(_)) {
+        if self.down.is_some()
+            && !self.shows_grafts()
+            && matches!(part, Part::Head | Part::Torso | Part::Graft(_))
+        {
             return self.die();
         }
         let multiplier = match part {

@@ -6,13 +6,14 @@ mod view;
 
 use crate::audio::{Creature, Sfx, MURMURS};
 use crate::body::Part;
+use crate::body::Stance;
 use crate::campaign::{Chapter, Theme, Trigger, CHAPTERS};
 use crate::combat::{ray_capsule, Weapon, WEAPONS};
 use crate::enemy::{Enemy, Event, Kind, Mode, Rest, Sense};
 use crate::gore::Gore;
 use crate::graft::Outcome;
 use crate::inventory::{Inventory, Item};
-use crate::level::{ahead, dist, heading, Level, Point};
+use crate::level::{ahead, dist, heading, Aabb, Level, Point, CELL};
 use crate::mesh::Mesh;
 use crate::player::{Controls, Player, MAX_HEALTH, RADIUS};
 use crate::save::Checkpoint;
@@ -25,6 +26,8 @@ use std::f32::consts::{FRAC_PI_2, PI, TAU};
 use std::sync::Arc;
 
 /// Seconds allowed to get out at the very end.
+/// How much wider a shot scatters without aiming.
+const HIP_SPREAD: f32 = 2.0;
 const ESCAPE_SECS: f32 = 75.0;
 
 /// What the player is asking for this frame.
@@ -149,6 +152,8 @@ pub struct Game {
     leaving: bool,
     finished: bool,
     boss_down: bool,
+    /// Where the crashed ambulance lies, after the prologue's ride.
+    pub wreck: Option<Point>,
     pub windows: Vec<extras::Window>,
     pub strongbox: Option<extras::Strongbox>,
     pub dying: Option<extras::Dying>,
@@ -248,6 +253,7 @@ impl Game {
             leaving: false,
             finished: false,
             boss_down: false,
+            wreck: None,
             windows: Vec::new(),
             strongbox: None,
             dying: None,
@@ -327,7 +333,12 @@ impl Game {
         } else {
             count
         };
-        self.items.push(Placed { at, item, count, taken: false });
+        self.items.push(Placed {
+            at,
+            item,
+            count,
+            taken: false,
+        });
     }
 
     /// What earlier choices bring about in this chapter.
@@ -338,7 +349,8 @@ impl Game {
         match self.chapter {
             1 if !self.flags.opened_door => {
                 let at = far(self);
-                self.enemies.push(Enemy::new(Kind::Patient, at, Rest::Wander, 99));
+                self.enemies
+                    .push(Enemy::new(Kind::Patient, at, Rest::Wander, 99));
             }
             4 => self.warden_wait = Some(50.0),
             5 => {
@@ -349,7 +361,8 @@ impl Game {
                 } else {
                     for seed in 0..2 {
                         let at = far(self);
-                        self.enemies.push(Enemy::new(Kind::Runner, at, Rest::Wander, seed));
+                        self.enemies
+                            .push(Enemy::new(Kind::Runner, at, Rest::Wander, seed));
                     }
                 }
                 if !self.flags.kept_dose {
@@ -376,7 +389,11 @@ impl Game {
             g.inventory = c.inventory.clone();
         }
         g.keys = c.keys;
-        g.boss_down = c.killed.iter().any(|&i| g.enemies.get(i).is_some_and(|e| Some(e.kind) == g.info().boss));
+        g.boss_down = c.killed.iter().any(|&i| {
+            g.enemies
+                .get(i)
+                .is_some_and(|e| Some(e.kind) == g.info().boss)
+        });
         g.read = c.files.clone();
         g.unlocked = c.unlocked.clone();
         for &i in &c.unlocked {
@@ -447,7 +464,11 @@ impl Game {
     /// The start of the chapter after this one.
     pub fn next_chapter(&self) -> Checkpoint {
         let mut c = self.checkpoint();
-        c.chapter = if self.prologue { 0 } else { (self.chapter + 1).min(CHAPTERS.len() - 1) };
+        c.chapter = if self.prologue {
+            0
+        } else {
+            (self.chapter + 1).min(CHAPTERS.len() - 1)
+        };
         c.pos = (0.0, 0.0);
         c.keys = [false; 3];
         c.unlocked.clear();
@@ -502,7 +523,9 @@ impl Game {
     }
 
     fn scene_step(&mut self, dt: f32, c: &Commands) {
-        let Some(mut scene) = self.scene.take() else { return };
+        let Some(mut scene) = self.scene.take() else {
+            return;
+        };
         let mut cues = Vec::new();
         if let Some(a) = c.answer {
             scene.answer(a, &mut self.flags, &mut cues);
@@ -512,6 +535,32 @@ impl Game {
             scene.hurry();
         }
         scene.update(dt, &mut self.flags, &mut cues);
+        // Look at whoever is speaking, or else whoever is closest.
+        let speaker = scene.line.map(|(who, ..)| who);
+        let watched = scene
+            .actors
+            .iter()
+            .find(|a| Some(a.who) == speaker)
+            .or_else(|| {
+                scene
+                    .actors
+                    .iter()
+                    .min_by(|a, b| a.ahead.total_cmp(&b.ahead))
+            });
+        let eye = if scene.fallen { 0.45 } else { self.player.eye };
+        let toward = watched.map_or(0.0, |a| {
+            let head = match a.stance {
+                Stance::Lie | Stance::Crawl => 0.2,
+                Stance::Sit => 0.75,
+                Stance::Kneel => 0.95,
+                _ => 1.45,
+            };
+            ((head - eye) / a.ahead.max(1.0)).clamp(-0.5, 0.35)
+        });
+        scene.tilt += (toward - scene.tilt) * (dt * 3.0).min(1.0);
+        if self.prologue && self.wreck.is_none() && !scene.driving && scene.age > 1.0 {
+            self.crash();
+        }
         for cue in cues {
             match cue {
                 Cue::Speak(who, _) => self.sfx(MURMURS[who.voice()], 0.9),
@@ -541,9 +590,20 @@ impl Game {
         }
     }
 
+    /// The ride ends further up the road, with the ambulance on the kerb.
+    fn crash(&mut self) {
+        let room = (PROLOGUE_GRID[0].len() - 8) as f32 * CELL;
+        self.player.pos.0 += room;
+        self.anchor = (self.player.pos, self.player.yaw);
+        let at = (self.player.pos.0 + 7.5, self.player.pos.1 - 2.4);
+        self.wreck = Some(at);
+        self.level.clutter.push(Aabb::around(at, 2.6, 1.3));
+    }
+
     pub fn actor_spot(&self, fore: f32, side: f32) -> Point {
         let (from, yaw) = self.anchor;
-        self.level.collide(ahead(ahead(from, yaw, fore), yaw + FRAC_PI_2, side), 0.3)
+        self.level
+            .collide(ahead(ahead(from, yaw, fore), yaw + FRAC_PI_2, side), 0.3)
     }
 
     fn after_scene(&mut self, id: SceneId) {
@@ -589,7 +649,10 @@ impl Game {
     /// One frame. Everything it wants done is left in `out`.
     pub fn step(&mut self, dt: f32, c: Commands) {
         self.time += dt;
-        self.message = self.message.take().and_then(|(t, left)| (left > dt).then_some((t, left - dt)));
+        self.message = self
+            .message
+            .take()
+            .and_then(|(t, left)| (left > dt).then_some((t, left - dt)));
         self.muzzle = (self.muzzle - dt).max(0.0);
         self.swing = (self.swing - dt).max(0.0);
         self.recoil = (self.recoil - dt * 5.0).max(0.0);
@@ -616,7 +679,8 @@ impl Game {
         self.windows_step(dt);
         if self.player.health <= 0.0 {
             self.begin_death();
-            self.gore.spray(self.eye() + self.forward() * 0.4, Vec3::Y, 60);
+            self.gore
+                .spray(self.eye() + self.forward() * 0.4, Vec3::Y, 60);
             self.gore.pool(self.player.pos, 1.6);
             self.grab = None;
             self.sfx(Sfx::Tear, 1.0);
@@ -650,16 +714,27 @@ impl Game {
         self.player.update(dt, controls, &self.level);
         // Bodies are solid too.
         let mut pos = self.player.pos;
-        for e in self.enemies.iter().filter(|e| e.alive() && !e.down() && !e.hidden()) {
+        for e in self
+            .enemies
+            .iter()
+            .filter(|e| e.alive() && !e.down() && !e.hidden())
+        {
             let r = RADIUS + e.kind.spec().radius * 0.7;
             let d = dist(pos, e.pos);
             if d < r && d > 1e-3 {
-                pos = (e.pos.0 + (pos.0 - e.pos.0) / d * r, e.pos.1 + (pos.1 - e.pos.1) / d * r);
+                pos = (
+                    e.pos.0 + (pos.0 - e.pos.0) / d * r,
+                    e.pos.1 + (pos.1 - e.pos.1) / d * r,
+                );
             }
         }
         if pos != self.player.pos {
             pos = self.level.collide(pos, RADIUS);
-            self.player.pos = if self.level.open(self.level.cell(pos)) { pos } else { before };
+            self.player.pos = if self.level.open(self.level.cell(pos)) {
+                pos
+            } else {
+                before
+            };
         }
         if c.heal {
             self.quick_heal();
@@ -676,7 +751,10 @@ impl Game {
     }
 
     fn struggle(&mut self, dt: f32, c: &Commands, grab: &mut Grab) {
-        let alive = self.enemies.get(grab.enemy).is_some_and(|e| e.alive() && !e.down());
+        let alive = self
+            .enemies
+            .get(grab.enemy)
+            .is_some_and(|e| e.alive() && !e.down());
         if !alive {
             return;
         }
@@ -721,7 +799,12 @@ impl Game {
             self.say("I don't need it yet.");
             return;
         }
-        let order = [Item::Herb, Item::DoubleHerb, Item::Antiseptic, Item::FirstAid];
+        let order = [
+            Item::Herb,
+            Item::DoubleHerb,
+            Item::Antiseptic,
+            Item::FirstAid,
+        ];
         let lost = MAX_HEALTH - self.player.health;
         let choice = order
             .into_iter()
@@ -802,8 +885,7 @@ impl Game {
         if !pull || self.cooldown > 0.0 {
             return;
         }
-        if self.weapon == Weapon::Knife || !c.aim {
-            // Without the gun raised, the trigger is the knife.
+        if self.weapon == Weapon::Knife {
             self.slash();
             return;
         }
@@ -814,10 +896,11 @@ impl Game {
             return;
         }
         self.loaded[i] -= 1;
-        self.fire();
+        // From the hip the shot still goes, only wilder.
+        self.fire(if c.aim { 1.0 } else { HIP_SPREAD });
     }
 
-    fn fire(&mut self) {
+    fn fire(&mut self, sway: f32) {
         let s = self.specs();
         self.cooldown = s.cycle;
         self.muzzle = 0.07;
@@ -839,11 +922,16 @@ impl Game {
         let eye = self.eye();
         let forward = self.forward();
         for _ in 0..s.pellets {
-            let jitter = Vec3::new(self.rng.f32() - 0.5, self.rng.f32() - 0.5, self.rng.f32() - 0.5);
-            let dir = (forward + jitter * s.spread * 2.0).normalize_or(forward);
+            let jitter = Vec3::new(
+                self.rng.f32() - 0.5,
+                self.rng.f32() - 0.5,
+                self.rng.f32() - 0.5,
+            );
+            let dir = (forward + jitter * (s.spread * sway + 0.008 * (sway - 1.0)) * 2.0)
+                .normalize_or(forward);
             if self.weapon == Weapon::Flamer {
                 let tip = eye + dir * 0.6 - Vec3::Y * 0.15;
-                self.gore.sparks(tip, dir * 1.6, 4);
+                self.gore.flames(tip, dir * 1.6, 7);
             }
             self.shot(eye, dir, s.damage, s.stopping, s.range);
         }
@@ -886,7 +974,7 @@ impl Game {
                 let at = from + dir * t;
                 if self.weapon == Weapon::Flamer {
                     let outcome = self.enemies[i].burn(damage, &mut self.rng);
-                    self.gore.sparks(at, -dir, 2);
+                    self.gore.flames(at, Vec3::Y * 0.4, 4);
                     self.settle(i, outcome);
                 } else {
                     let damage = if self.assisted { damage * 1.25 } else { damage };
@@ -909,13 +997,35 @@ impl Game {
 
     /// Lands a hit and shows what it did.
     #[allow(clippy::too_many_arguments)]
-    fn strike(&mut self, i: usize, part: Part, at: Vec3, dir: Vec3, damage: f32, stopping: f32, heavy: bool) {
+    fn strike(
+        &mut self,
+        i: usize,
+        part: Part,
+        at: Vec3,
+        dir: Vec3,
+        damage: f32,
+        stopping: f32,
+        heavy: bool,
+    ) {
         let segments = self.enemies[i].body();
         let severed = |e: &Enemy| {
             let w = &e.wounds;
-            [w.head_gone(), w.arm_gone(0), w.arm_gone(1), w.leg_gone(0), w.leg_gone(1)]
+            [
+                w.head_gone(),
+                w.arm_gone(0),
+                w.arm_gone(1),
+                w.leg_gone(0),
+                w.leg_gone(1),
+            ]
         };
-        let grafts = |e: &Enemy| e.wounds.grafts.iter().flatten().filter(|&&h| h > 0.0).count();
+        let grafts = |e: &Enemy| {
+            e.wounds
+                .grafts
+                .iter()
+                .flatten()
+                .filter(|&&h| h > 0.0)
+                .count()
+        };
         let (before, had) = (severed(&self.enemies[i]), grafts(&self.enemies[i]));
         let from = self.player.pos;
         let outcome = self.enemies[i].hit(part, damage, stopping, heavy, from, &mut self.rng);
@@ -924,13 +1034,20 @@ impl Game {
         self.gore.splash_wall(&self.level, at, dir);
         self.sfx(Sfx::Impact, 0.7);
         let after = severed(&self.enemies[i]);
-        let parts = [Part::Head, Part::Arm(0), Part::Arm(1), Part::Leg(0), Part::Leg(1)];
+        let parts = [
+            Part::Head,
+            Part::Arm(0),
+            Part::Arm(1),
+            Part::Leg(0),
+            Part::Leg(1),
+        ];
         for k in 0..5 {
             if after[k] && !before[k] {
                 if let Some(seg) = segments.iter().find(|s| s.part == parts[k]) {
                     let centre = (seg.a + seg.b) * 0.5;
                     let half = (seg.a.distance(seg.b) * 0.5).max(seg.ra);
-                    self.gore.sever(centre, dir, half, seg.ra.max(seg.rb), seg.skin);
+                    self.gore
+                        .sever(centre, dir, half, seg.ra.max(seg.rb), seg.skin);
                     self.gore.chunks(centre, dir, 6);
                     self.sfx(Sfx::Tear, 0.9);
                 }
@@ -1031,7 +1148,15 @@ impl Game {
             } else {
                 let at = Vec3::new(self.enemies[i].pos.0, 1.1, self.enemies[i].pos.1);
                 let dir = self.forward();
-                self.strike(i, Part::Torso, at - dir * 0.2, dir, s.damage, s.stopping, false);
+                self.strike(
+                    i,
+                    Part::Torso,
+                    at - dir * 0.2,
+                    dir,
+                    s.damage,
+                    s.stopping,
+                    false,
+                );
             }
         } else {
             self.sfx(Sfx::Switch, 0.3);
@@ -1043,7 +1168,11 @@ impl Game {
         let e = &self.enemies[i];
         let traits = e.kind.spec().traits;
         let at = Vec3::new(e.pos.0, 0.25, e.pos.1);
-        let graft = e.wounds.grafts.iter().position(|g| g.is_some_and(|h| h > 0.0));
+        let graft = e
+            .wounds
+            .grafts
+            .iter()
+            .position(|g| g.is_some_and(|h| h > 0.0));
         self.cooldown = 0.8;
         self.swing = 0.35;
         self.player.racket = self.player.racket.max(0.6);
@@ -1083,13 +1212,18 @@ impl Game {
     }
 
     fn paper_near(&self) -> Option<usize> {
-        (0..self.papers.len()).find(|&i| dist(self.papers[i], self.player.pos) < 1.6 && self.facing(self.papers[i]))
+        (0..self.papers.len())
+            .find(|&i| dist(self.papers[i], self.player.pos) < 1.6 && self.facing(self.papers[i]))
     }
 
     fn item_near(&self) -> Option<usize> {
         let p = self.player.pos;
         (0..self.items.len())
-            .filter(|&i| !self.items[i].taken && dist(self.items[i].at, p) < 1.6 && self.facing(self.items[i].at))
+            .filter(|&i| {
+                !self.items[i].taken
+                    && dist(self.items[i].at, p) < 1.6
+                    && self.facing(self.items[i].at)
+            })
             .min_by(|&a, &b| dist(self.items[a].at, p).total_cmp(&dist(self.items[b].at, p)))
     }
 
@@ -1112,7 +1246,11 @@ impl Game {
         }
         if let Some(i) = self.item_near() {
             let it = self.items[i];
-            let count = if it.count > 1 { format!(" x{}", it.count) } else { String::new() };
+            let count = if it.count > 1 {
+                format!(" x{}", it.count)
+            } else {
+                String::new()
+            };
             return Some(format!("Take {}{count}", it.item.name()));
         }
         if let Some(i) = self.paper_near() {
@@ -1156,7 +1294,9 @@ impl Game {
             self.swing = 0.35;
             self.strike(i, Part::Torso, at, dir, 22.0, 80.0, false);
             let e = &self.enemies[i];
-            let to = self.level.collide(ahead(e.pos, self.player.yaw, 0.9), e.kind.spec().radius);
+            let to = self
+                .level
+                .collide(ahead(e.pos, self.player.yaw, 0.9), e.kind.spec().radius);
             self.enemies[i].pos = to;
             return;
         }
@@ -1206,7 +1346,10 @@ impl Game {
             match lock {
                 Some(k) if !self.keys[k] => {
                     self.sfx(Sfx::Empty, 0.6);
-                    self.say(format!("Locked. I need the {}.", self.info().keys[k].to_lowercase()));
+                    self.say(format!(
+                        "Locked. I need the {}.",
+                        self.info().keys[k].to_lowercase()
+                    ));
                 }
                 _ => {
                     let d = &mut self.level.doors[i];
@@ -1285,7 +1428,10 @@ impl Game {
         self.thrown.retain_mut(|t| {
             t.speed.y -= 9.0 * dt;
             let next = t.at + t.speed * dt;
-            let hit = next.y <= 0.05 || level.first_wall((t.at.x, t.at.z), (next.x, next.z)).is_some();
+            let hit = next.y <= 0.05
+                || level
+                    .first_wall((t.at.x, t.at.z), (next.x, next.z))
+                    .is_some();
             if hit {
                 landed.push((t.at, t.fire));
             } else {
@@ -1296,8 +1442,12 @@ impl Game {
         for (at, fire) in landed {
             let spot = (at.x, at.z);
             if fire {
-                self.fires.push(Fire { at: spot, time: 5.0 });
+                self.fires.push(Fire {
+                    at: spot,
+                    time: 5.0,
+                });
                 self.gore.sparks(at, Vec3::Y, 60);
+                self.gore.flames(at, Vec3::Y * 0.5, 60);
                 self.sfx(Sfx::Blast, 0.7);
             } else {
                 self.muzzle = 0.3;
@@ -1323,7 +1473,7 @@ impl Game {
                 0.1,
                 fire.at.1 + (self.rng.f32() - 0.5) * 2.0,
             );
-            self.gore.sparks(at, Vec3::Y * 0.5, 3);
+            self.gore.flames(at, Vec3::Y * 0.3, 4);
             for k in 0..self.enemies.len() {
                 let e = &mut self.enemies[k];
                 if e.alive() && dist(e.pos, fire.at) < 1.8 {
@@ -1398,7 +1548,12 @@ impl Game {
             }
             Event::Grab(damage) => {
                 if self.grab.is_none() {
-                    self.grab = Some(Grab { enemy: i, damage, struggle: 0, time: 0.0 });
+                    self.grab = Some(Grab {
+                        enemy: i,
+                        damage,
+                        struggle: 0,
+                        time: 0.0,
+                    });
                     self.hurt(damage * 0.3);
                     self.player.yaw = heading(self.player.pos, pos);
                     self.player.pitch = -0.05;
@@ -1431,9 +1586,15 @@ impl Game {
                 self.sfx(Sfx::Door, near);
             }
             Event::Breed => {
-                let small = self.enemies.iter().filter(|e| e.kind == Kind::Rats && e.alive()).count();
+                let small = self
+                    .enemies
+                    .iter()
+                    .filter(|e| e.kind == Kind::Rats && e.alive())
+                    .count();
                 if small < 3 && !self.level.is_safe(self.player.pos) {
-                    let at = self.level.collide(ahead(pos, self.rng.f32() * TAU, 1.6), 0.3);
+                    let at = self
+                        .level
+                        .collide(ahead(pos, self.rng.f32() * TAU, 1.6), 0.3);
                     let mut brood = Enemy::new(Kind::Rats, at, Rest::Stand, self.rng.u32(..99));
                     brood.wake();
                     self.enemies.push(brood);
@@ -1524,7 +1685,9 @@ impl Game {
         let p = self.player.pos;
         self.enemies
             .iter()
-            .filter(|e| e.alive() && !e.hidden() && !(e.rest == Rest::PlayDead && e.mode == Mode::Rest))
+            .filter(|e| {
+                e.alive() && !e.hidden() && !(e.rest == Rest::PlayDead && e.mode == Mode::Rest)
+            })
             .min_by(|a, b| {
                 let key = |e: &Enemy| dist(e.pos, p) - if e.threat() { 8.0 } else { 0.0 };
                 key(a).total_cmp(&key(b))
@@ -1547,7 +1710,11 @@ impl Game {
             .filter(|e| e.threat())
             .map(|e| (1.0 - dist(e.pos, p) / 16.0).clamp(0.0, 1.0) * 0.8 + 0.2)
             .fold(0.0, f32::max);
-        let weak = if self.player.health <= 33.0 { 0.35 } else { 0.0 };
+        let weak = if self.player.health <= 33.0 {
+            0.35
+        } else {
+            0.0
+        };
         near.max(weak)
     }
 

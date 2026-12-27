@@ -451,13 +451,28 @@ fn arms(rng: &mut Rng) -> Vec<Clip> {
     };
     let mut reload = burst(0.06, 2400.0, 6.0, 900.0, 60.0, rng);
     reload.resize(samples(0.7), 0.0);
-    mix(&mut reload, &burst(0.1, 900.0, 7.0, 600.0, 40.0, rng), 0.35, 0.9);
-    mix(&mut reload, &burst(0.05, 3100.0, 6.0, 900.0, 80.0, rng), 0.55, 0.7);
+    mix(
+        &mut reload,
+        &burst(0.1, 900.0, 7.0, 600.0, 40.0, rng),
+        0.35,
+        0.9,
+    );
+    mix(
+        &mut reload,
+        &burst(0.05, 3100.0, 6.0, 900.0, 80.0, rng),
+        0.55,
+        0.7,
+    );
     let empty = burst(0.05, 2600.0, 8.0, 2000.0, 110.0, rng);
     let mut hit = wet(0.18, 14, 120.0, 900.0, rng);
     mix(&mut hit, &thump(0.18, 90.0, 0.8, 28.0), 0.0, 1.0);
     let mut rip = wet(0.6, 60, 200.0, 2200.0, rng);
-    mix(&mut rip, &burst(0.3, 700.0, 1.0, 200.0, 9.0, rng), 0.02, 0.8);
+    mix(
+        &mut rip,
+        &burst(0.3, 700.0, 1.0, 200.0, 9.0, rng),
+        0.02,
+        0.8,
+    );
     let mut blast = burst(1.1, 300.0, 0.6, 2000.0, 4.0, rng);
     mix(&mut blast, &thump(1.1, 45.0, 2.0, 3.5), 0.0, 1.8);
     vec![
@@ -498,7 +513,8 @@ fn murmur(who: usize, rng: &mut Rng) -> Clip {
     if who == 3 {
         let (mut band, mut hiss) = (Svf::default(), Svf::default());
         for s in &mut sig {
-            *s = band.band(*s * 3.0, 1500.0, 2.0).clamp(-0.5, 0.5) + hiss.high(rng.noise(), 3000.0, 0.7) * 0.02;
+            *s = band.band(*s * 3.0, 1500.0, 2.0).clamp(-0.5, 0.5)
+                + hiss.high(rng.noise(), 3000.0, 0.7) * 0.02;
         }
     }
     space(sig, 0.15, 0.35, 0.1, 0.42)

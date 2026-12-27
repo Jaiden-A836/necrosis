@@ -102,7 +102,10 @@ impl Settings {
 
     pub fn step_brightness(&mut self, up: bool) {
         let n = BRIGHTNESS_OPTIONS.len();
-        let i = BRIGHTNESS_OPTIONS.iter().position(|&b| b == self.brightness).unwrap_or(2);
+        let i = BRIGHTNESS_OPTIONS
+            .iter()
+            .position(|&b| b == self.brightness)
+            .unwrap_or(2);
         self.brightness = BRIGHTNESS_OPTIONS[(i + if up { 1 } else { n - 1 }) % n];
     }
 

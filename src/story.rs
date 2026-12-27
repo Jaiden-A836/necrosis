@@ -35,7 +35,7 @@ impl Who {
     }
 
     pub fn look(self) -> Look {
-        match self {
+        let mut look = match self {
             Who::Rick => Look::human([0.20, 0.34, 0.26], [0.12, 0.14, 0.18]),
             Who::Mika => {
                 let mut l = Look::human([0.20, 0.36, 0.28], [0.12, 0.14, 0.18]);
@@ -57,7 +57,10 @@ impl Who {
                 l.girth = 0.75;
                 l
             }
-        }
+        };
+        // The man in the road has already turned.
+        look.alive = self != Who::Stranger;
+        look
     }
 }
 
@@ -254,6 +257,10 @@ pub struct Scene {
     pub fallen: bool,
     /// Seconds since it began.
     pub age: f32,
+    /// How far the head has turned to the driver, 0 to 1.
+    pub glance: f32,
+    /// Rise or fall of the gaze toward whoever is in front.
+    pub tilt: f32,
 }
 
 fn reading_time(text: &str) -> f32 {
@@ -274,6 +281,8 @@ impl Scene {
             driving: false,
             fallen: false,
             age: 0.0,
+            glance: 0.0,
+            tilt: 0.0,
         }
     }
 
@@ -320,6 +329,14 @@ impl Scene {
                 _ => self.step(beat, flags, cues),
             }
         }
+        // Anyone still walking has arrived.
+        for a in &mut self.actors {
+            (a.ahead, a.side) = a.goal;
+            a.pace = 0.0;
+            if a.stance == Stance::Walk {
+                a.stance = Stance::Stand;
+            }
+        }
         self.black = self.black_goal;
     }
 
@@ -358,11 +375,17 @@ impl Scene {
                 if let Some(a) = self.actor(who) {
                     a.goal = (ahead, side);
                     a.pace = pace;
-                    a.stance = if pace > 2.0 { Stance::Run } else { Stance::Walk };
+                    a.stance = if pace > 2.0 {
+                        Stance::Run
+                    } else {
+                        Stance::Walk
+                    };
                 }
             }
             Beat::Pose(who, stance) => {
                 if let Some(a) = self.actor(who) {
+                    // A pose ends any walk under way.
+                    (a.goal, a.pace) = ((a.ahead, a.side), 0.0);
                     a.stance = stance;
                 }
             }
@@ -390,9 +413,16 @@ impl Scene {
 
     pub fn update(&mut self, dt: f32, flags: &mut Flags, cues: &mut Vec<Cue>) {
         self.age += dt;
+        let look = self.driving && matches!(self.line, Some((Who::Mika, _, _)));
+        self.glance += (f32::from(look) - self.glance) * (dt * 3.0).min(1.0);
         self.black += (self.black_goal - self.black).clamp(-dt * 1.6, dt * 1.6);
         for a in &mut self.actors {
-            a.phase += dt * if a.pace > 0.0 { 1.2 + a.pace * 2.4 } else { 1.2 };
+            a.phase += dt
+                * if a.pace > 0.0 {
+                    1.2 + a.pace * 2.4
+                } else {
+                    1.2
+                };
             if a.pace > 0.0 {
                 let (dx, dz) = (a.goal.0 - a.ahead, a.goal.1 - a.side);
                 let d = dx.hypot(dz);
@@ -400,7 +430,9 @@ impl Scene {
                 if d <= step {
                     (a.ahead, a.side) = a.goal;
                     a.pace = 0.0;
-                    a.stance = Stance::Stand;
+                    if a.stance == Stance::Walk {
+                        a.stance = Stance::Stand;
+                    }
                 } else {
                     a.ahead += dx / d * step;
                     a.side += dz / d * step;

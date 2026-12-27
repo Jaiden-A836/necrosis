@@ -33,7 +33,7 @@ The game has a prologue, six chapters, four bosses, a pursuer, seven choices and
 | W A S D | Move |
 | Mouse, arrows | Look |
 | Right mouse or Alt | Aim |
-| Left mouse or Space | Fire, or swing the knife when not aiming |
+| Left mouse or Space | Fire (wilder when not aiming); swing with the knife out |
 | R | Reload |
 | 1 to 5 | Knife, pistol, shotgun, magnum, flame launcher |
 | E | Take, read, open, board, finish a downed body, shove a staggered one |
@@ -60,6 +60,7 @@ or Assisted difficulty.
     --no-audio          run without opening an audio device
     --save FILE         use this save file
     --screenshot FILE   render without a window to a PNG (with --scene NAME, --frames N, --size WxH)
+    --play SCRIPT       play from a script of inputs, saving pictures beside it
 
 Scene names: menu, difficulty, prologue, card:N, chapter:N, safe:N (chapters 1 to 6), kind:N,
 down:N, sit:N (monsters), scene:N (story scenes), ending:N, fight, gore, window, strongbox,

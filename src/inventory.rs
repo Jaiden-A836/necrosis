@@ -224,7 +224,9 @@ impl Inventory {
             return false;
         };
         for (i, s) in [(a, x), (b, y)] {
-            let left = s.count.saturating_sub(if s.item == Item::Fuel { 25 } else { 1 });
+            let left = s
+                .count
+                .saturating_sub(if s.item == Item::Fuel { 25 } else { 1 });
             self.slots[i] = (left > 0).then_some(Slot { count: left, ..s });
         }
         // The result goes where one of the parts was, if a place opened up.

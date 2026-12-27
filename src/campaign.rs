@@ -111,14 +111,24 @@ mod tests {
     fn every_marker_has_an_entry_and_rows_are_even() {
         for c in CHAPTERS {
             let level = Level::new(c.grid);
-            assert!(c.grid.iter().all(|r| r.len() == c.grid[0].len()), "{}", c.name);
+            assert!(
+                c.grid.iter().all(|r| r.len() == c.grid[0].len()),
+                "{}",
+                c.name
+            );
             for (sign, len) in [
                 (b'e', c.foes.len()),
                 (b'i', c.items.len()),
                 (b'n', c.files.len()),
                 (b't', c.events.len()),
             ] {
-                assert_eq!(marks(&level, sign).len(), len, "{} {}", c.name, sign as char);
+                assert_eq!(
+                    marks(&level, sign).len(),
+                    len,
+                    "{} {}",
+                    c.name,
+                    sign as char
+                );
             }
             if let Some(boss) = c.boss {
                 assert_eq!(c.foes.iter().filter(|f| f.0 == boss).count(), 1);
@@ -180,7 +190,11 @@ mod tests {
                 })
                 .sum();
             assert!(found >= need * 0.7, "{}: {found} for {need}", c.name);
-            assert!(found <= need * 2.5, "{}: too much, {found} for {need}", c.name);
+            assert!(
+                found <= need * 2.5,
+                "{}: too much, {found} for {need}",
+                c.name
+            );
         }
     }
 

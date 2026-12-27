@@ -108,6 +108,7 @@ pub fn beats(id: SceneId) -> &'static [Beat] {
             ),
         ],
         SceneId::Glass => &[
+            Enter(Stranger, 3.6, 0.0, Stance::Reel),
             Wait(0.6),
             Think("Through the ward glass: a man with three things growing out of him."),
             Think("A nurse puts a round through one. He laughs, or something in him does, and takes her."),

@@ -192,7 +192,9 @@ impl Enemy {
         from: Point,
         rng: &mut fastrand::Rng,
     ) -> Outcome {
-        if self.kind.spec().traits.armoured && matches!(part, Part::Torso | Part::Head | Part::Extra) {
+        if self.kind.spec().traits.armoured
+            && matches!(part, Part::Torso | Part::Head | Part::Extra)
+        {
             let facing = (heading(self.pos, from) - self.yaw + PI).rem_euclid(TAU) - PI;
             if facing.abs() < 1.3 && !heavy {
                 damage *= 0.2;
@@ -233,7 +235,11 @@ impl Enemy {
                     let long = graft::RISE_MIN + rng.f32() * (graft::RISE_MAX - graft::RISE_MIN);
                     // The Warden shrugs it off quickly; bosses sooner still.
                     let traits = self.kind.spec().traits;
-                    let k = if traits.hunts_you || traits.boss { 0.3 } else { 1.0 };
+                    let k = if traits.hunts_you || traits.boss {
+                        0.3
+                    } else {
+                        1.0
+                    };
                     self.wounds.down = Some(long * k);
                     self.enter(Mode::Down);
                 }
@@ -256,14 +262,19 @@ impl Enemy {
         let racket = s.noise * spec.hearing;
         match self.rest {
             Rest::PlayDead | Rest::Ambush if !self.awake => d < 2.4,
-            Rest::Sit if !self.awake => d < 3.0 || s.noise > 0.6 && d < racket * 0.6 || s.lit && d < 4.5,
+            Rest::Sit if !self.awake => {
+                d < 3.0 || s.noise > 0.6 && d < racket * 0.6 || s.lit && d < 4.5
+            }
             _ => {
                 let off = ((heading(self.pos, s.pos) - self.yaw + PI).rem_euclid(TAU) - PI).abs();
                 let keen = match self.rest {
                     Rest::Feed | Rest::Dormant if !self.awake => 0.45,
                     _ => 1.0,
                 };
-                let reach = spec.sight * keen * if s.crouching { 0.6 } else { 1.0 } * if s.lit { 1.25 } else { 0.8 };
+                let reach = spec.sight
+                    * keen
+                    * if s.crouching { 0.6 } else { 1.0 }
+                    * if s.lit { 1.25 } else { 0.8 };
                 let sees = d < reach && off < 1.2 && level.line_of_sight(self.pos, s.pos);
                 let hears = s.noise > 0.15 && d < racket * keen;
                 sees || hears || d < 1.3
@@ -293,7 +304,10 @@ impl Enemy {
                     out.push(Event::Rises);
                     self.enter(Mode::Rising);
                 } else if before >= graft::RISE_WARNING
-                    && self.wounds.down.is_some_and(|left| left < graft::RISE_WARNING)
+                    && self
+                        .wounds
+                        .down
+                        .is_some_and(|left| left < graft::RISE_WARNING)
                 {
                     out.push(Event::Stirs);
                 }
@@ -330,7 +344,11 @@ impl Enemy {
                 } else if self.mode == Mode::Search {
                     self.travel(dt, self.target, spec.walk * 1.3, level, out);
                     if dist(self.pos, self.target) < 1.0 || self.timer > 9.0 {
-                        self.rest = if self.rest == Rest::Wander { Rest::Wander } else { Rest::Stand };
+                        self.rest = if self.rest == Rest::Wander {
+                            Rest::Wander
+                        } else {
+                            Rest::Stand
+                        };
                         self.enter(Mode::Rest);
                     }
                 } else if self.rest == Rest::Wander {
@@ -344,7 +362,11 @@ impl Enemy {
             }
             Mode::Chase => {
                 let sees = d < 30.0 && level.line_of_sight(self.pos, s.pos);
-                if !s.safe && (sees || s.noise > 0.15 && d < s.noise * spec.hearing || spec.traits.hunts_you) {
+                if !s.safe
+                    && (sees
+                        || s.noise > 0.15 && d < s.noise * spec.hearing
+                        || spec.traits.hunts_you)
+                {
                     self.target = s.pos;
                     self.lost = 0.0;
                 } else {
@@ -364,7 +386,12 @@ impl Enemy {
                 }
                 if !s.safe && sees && d < spec.reach && self.cooldown <= 0.0 {
                     self.enter(Mode::Attack);
-                } else if spec.traits.leaps && !s.safe && sees && (3.0..6.5).contains(&d) && self.cooldown <= 0.0 {
+                } else if spec.traits.leaps
+                    && !s.safe
+                    && sees
+                    && (3.0..6.5).contains(&d)
+                    && self.cooldown <= 0.0
+                {
                     self.yaw = heading(self.pos, s.pos);
                     self.enter(Mode::Leap);
                 } else {
@@ -380,12 +407,29 @@ impl Enemy {
                     let mut goal = self.target;
                     // Packs and crowds come at you from the sides.
                     if d > 4.0 && sees {
-                        let side = if self.seed.is_multiple_of(2) { 1.0 } else { -1.0 };
+                        let side = if self.seed.is_multiple_of(2) {
+                            1.0
+                        } else {
+                            -1.0
+                        };
                         let lean = if self.kind == Kind::Hound { 2.6 } else { 1.0 };
-                        goal = ahead(goal, heading(self.pos, s.pos) + PI / 2.0, side * lean * (self.seed % 3) as f32 * 0.7);
+                        goal = ahead(
+                            goal,
+                            heading(self.pos, s.pos) + PI / 2.0,
+                            side * lean * (self.seed % 3) as f32 * 0.7,
+                        );
                     }
                     if dodging {
-                        goal = ahead(self.pos, heading(self.pos, s.pos) + if (self.phase * 0.9).sin() > 0.0 { 1.0 } else { -1.0 }, 1.5);
+                        goal = ahead(
+                            self.pos,
+                            heading(self.pos, s.pos)
+                                + if (self.phase * 0.9).sin() > 0.0 {
+                                    1.0
+                                } else {
+                                    -1.0
+                                },
+                            1.5,
+                        );
                     }
                     if d > spec.reach * 0.8 {
                         self.travel(dt, goal, speed, level, out);
@@ -401,7 +445,11 @@ impl Enemy {
                     let near = dist(self.pos, s.pos) < spec.reach + 0.35;
                     if near && !s.safe && level.line_of_sight(self.pos, s.pos) {
                         let power = spec.damage * (1.0 + 0.15 * f32::from(self.wounds.stage));
-                        let weak = if self.wounds.arm_gone(0) && self.wounds.arm_gone(1) { 0.4 } else { 1.0 };
+                        let weak = if self.wounds.arm_gone(0) && self.wounds.arm_gone(1) {
+                            0.4
+                        } else {
+                            1.0
+                        };
                         let grabs = spec.traits.grabs || rng.f32() < 0.22 && spec.radius < 0.5;
                         out.push(if grabs {
                             Event::Grab(power * weak)
@@ -482,7 +530,10 @@ impl Enemy {
         self.turn(heading(self.pos, goal), dt * 7.0);
         let step = (speed * dt).min(d);
         let (nx, nz) = ((goal.0 - self.pos.0) / d, (goal.1 - self.pos.1) / d);
-        let next = level.collide((self.pos.0 + nx * step, self.pos.1 + nz * step), spec.radius.min(0.6));
+        let next = level.collide(
+            (self.pos.0 + nx * step, self.pos.1 + nz * step),
+            spec.radius.min(0.6),
+        );
         if level.is_safe(next) || spec.traits.aquatic && spec.traits.boss && !level.wet(next) {
             return;
         }
@@ -511,21 +562,28 @@ impl Enemy {
             Mode::Stagger => Stance::Reel,
             Mode::Down | Mode::Rising | Mode::Dead => Stance::Stand,
         };
-        if (self.kind == Kind::Crawler || self.wounds.crippled()) && !matches!(self.mode, Mode::Down | Mode::Dead) {
+        if (self.kind == Kind::Crawler || self.wounds.crippled())
+            && !matches!(self.mode, Mode::Down | Mode::Dead)
+        {
             stance = Stance::Crawl;
         }
         let mut pose = Pose::new(at, self.yaw, stance);
         pose.phase = self.phase;
         pose.fall = match self.mode {
             Mode::Down => (self.timer * 2.6).min(1.0),
-            Mode::Dead => (self.timer * 2.6).min(1.0).max(f32::from(self.rest == Rest::PlayDead && !self.awake)),
+            Mode::Dead => (self.timer * 2.6)
+                .min(1.0)
+                .max(f32::from(self.rest == Rest::PlayDead && !self.awake)),
             Mode::Rising => 1.0 - (self.timer / 1.3).min(1.0),
             _ => 0.0,
         };
         if pose.fall > 0.0 && stance == Stance::Crawl {
             pose.stance = Stance::Stand;
         }
-        let stirring = self.wounds.down.is_some_and(|left| left < graft::RISE_WARNING);
+        let stirring = self
+            .wounds
+            .down
+            .is_some_and(|left| left < graft::RISE_WARNING);
         // The tells of one that only looks dead: a breath and a moving finger.
         let shamming = self.rest == Rest::PlayDead && self.mode == Mode::Rest;
         pose.twitch = if stirring {
@@ -557,7 +615,9 @@ impl Enemy {
         // Each time it rises it has changed.
         if self.wounds.stage >= 1 && look.plan == Plan::Upright {
             look.girth *= 1.0 + 0.1 * f32::from(self.wounds.stage);
-            look.skin = crate::mesh::Skin::new(crate::texture::Tex::Flesh, [0.9, 0.6, 0.55]).gloss(0.7).span(0.5);
+            look.skin = crate::mesh::Skin::new(crate::texture::Tex::Flesh, [0.9, 0.6, 0.55])
+                .gloss(0.7)
+                .span(0.5);
         }
         if self.wounds.stage >= graft::MAX_STAGE {
             look.bloomed = true;
@@ -620,7 +680,11 @@ mod tests {
         let first = e.body();
         for _ in 0..300 {
             run(&mut e, &sense(l.start), &l, 1.0 / 60.0);
-            moved |= e.body().iter().zip(&first).any(|(a, b)| a.a.distance(b.a) > 0.005);
+            moved |= e
+                .body()
+                .iter()
+                .zip(&first)
+                .any(|(a, b)| a.a.distance(b.a) > 0.005);
         }
         assert!(moved);
         let events = run(&mut e, &sense((at.0 - 1.5, at.1)), &l, 0.1);
@@ -633,7 +697,9 @@ mod tests {
         let mut e = Enemy::new(Kind::Runner, l.center((6, 2)), Rest::Stand, 0);
         e.wake();
         let events = run(&mut e, &sense(l.start), &l, 4.0);
-        assert!(events.iter().any(|e| matches!(e, Event::Strike(_) | Event::Grab(_))));
+        assert!(events
+            .iter()
+            .any(|e| matches!(e, Event::Strike(_) | Event::Grab(_))));
     }
 
     #[test]
@@ -655,9 +721,14 @@ mod tests {
         let l = Level::new(&["########", "#P..D.$#", "########"]);
         let mut e = Enemy::new(Kind::Runner, l.center((2, 1)), Rest::Stand, 0);
         e.wake();
-        let s = Sense { safe: true, ..sense(l.center((5, 1))) };
+        let s = Sense {
+            safe: true,
+            ..sense(l.center((5, 1)))
+        };
         let events = run(&mut e, &s, &l, 8.0);
-        assert!(!events.iter().any(|e| matches!(e, Event::Strike(_) | Event::Grab(_))));
+        assert!(!events
+            .iter()
+            .any(|e| matches!(e, Event::Strike(_) | Event::Grab(_))));
         assert!(!l.is_safe(e.pos));
     }
 

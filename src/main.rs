@@ -1,4 +1,5 @@
 mod platform;
+mod play;
 
 use necrosis::app::{App, Input};
 use necrosis::audio::Mixer;
@@ -26,6 +27,7 @@ Usage: necrosis [OPTIONS]
 Options:
   --no-audio             Run without opening an audio device
   --save FILE            Save file (default: the user data directory)
+  --play SCRIPT          Play from a script of inputs, saving pictures beside it
   --screenshot FILE      Render headlessly to a PNG and exit
   --scene NAME           Screen to capture (default: menu)
   --frames N             Frames to simulate before capturing (default: 1)
@@ -38,6 +40,7 @@ struct Args {
     no_audio: bool,
     save: Option<PathBuf>,
     screenshot: Option<String>,
+    play: Option<String>,
     scene: Option<String>,
     frames: Option<u32>,
     size: Option<(usize, usize)>,
@@ -51,6 +54,7 @@ fn parse(mut argv: impl Iterator<Item = String>) -> Result<Option<Args>, String>
             "--no-audio" => args.no_audio = true,
             "--save" => args.save = Some(value()?.into()),
             "--screenshot" => args.screenshot = Some(value()?),
+            "--play" => args.play = Some(value()?),
             "--scene" => args.scene = Some(value()?),
             "--frames" => {
                 let v = value()?;
@@ -77,7 +81,9 @@ fn parse(mut argv: impl Iterator<Item = String>) -> Result<Option<Args>, String>
         }
     }
     if args.screenshot.is_none()
-        && (args.scene.is_some() || args.frames.is_some() || args.size.is_some())
+        && (args.scene.is_some()
+            || args.frames.is_some()
+            || (args.size.is_some() && args.play.is_none()))
     {
         return Err("--scene, --frames and --size only apply with --screenshot".into());
     }
@@ -277,7 +283,8 @@ impl Session {
         match self.fullscreen.step(dt, self.app.fullscreen(), full) {
             Fullscreen::Keep => {}
             Fullscreen::Toggle => {
-                window.set_fullscreen((!full).then_some(winit::window::Fullscreen::Borderless(None)));
+                window
+                    .set_fullscreen((!full).then_some(winit::window::Fullscreen::Borderless(None)));
             }
             Fullscreen::Adopt(on) => self.app.set_fullscreen(on),
         }
@@ -377,7 +384,7 @@ impl ApplicationHandler for Session {
     }
 }
 
-fn play(args: &Args) -> Result<(), String> {
+fn run_window(args: &Args) -> Result<(), String> {
     let events = EventLoop::new().map_err(|e| format!("cannot start: {e}"))?;
     let mut session = Session::new(args);
     events
@@ -392,9 +399,10 @@ fn play(args: &Args) -> Result<(), String> {
 fn main() -> ExitCode {
     let result = parse(std::env::args().skip(1)).and_then(|args| match args {
         None => Ok(()),
-        Some(args) => match &args.screenshot {
-            Some(path) => screenshot(&args, path),
-            None => play(&args),
+        Some(args) => match (&args.screenshot, &args.play) {
+            (Some(path), _) => screenshot(&args, path),
+            (_, Some(script)) => play::play(script, args.size.unwrap_or((WIDTH, HEIGHT))),
+            _ => run_window(&args),
         },
     });
     match result {

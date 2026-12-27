@@ -35,7 +35,11 @@ impl App {
     /// scene N, safe N.
     pub fn stage(&mut self, name: &str) -> Result<(), String> {
         let (what, number) = match name.split_once([':', ' ']) {
-            Some((a, b)) => (a, b.parse::<usize>().map_err(|e| format!("bad scene number: {e}"))?),
+            Some((a, b)) => (
+                a,
+                b.parse::<usize>()
+                    .map_err(|e| format!("bad scene number: {e}"))?,
+            ),
             None => (name, 0),
         };
         match what {
@@ -48,13 +52,21 @@ impl App {
             "card" | "chapter" => {
                 let g = self.chapter_stage(number.saturating_sub(1));
                 self.start(g);
-                self.show(if what == "card" { Screen::Card } else { Screen::Playing });
+                self.show(if what == "card" {
+                    Screen::Card
+                } else {
+                    Screen::Playing
+                });
                 self.goal_time = 0.0;
             }
             "kind" | "down" | "sit" => {
                 let kind = *Kind::ALL.get(number).ok_or("no such kind")?;
                 let mut g = self.showroom();
-                let rest = if what == "sit" { Rest::Sit } else { Rest::Stand };
+                let rest = if what == "sit" {
+                    Rest::Sit
+                } else {
+                    Rest::Stand
+                };
                 let far = if kind.spec().radius > 0.7 { 4.2 } else { 3.0 };
                 let mut e = Enemy::new(kind, ahead(g.player.pos, g.player.yaw, far), rest, 1);
                 e.yaw = g.player.yaw + PI;
@@ -64,7 +76,14 @@ impl App {
                         if e.down() || !e.alive() {
                             break;
                         }
-                        e.hit(crate::body::Part::Torso, 30.0, 0.0, false, g.player.pos, &mut rng);
+                        e.hit(
+                            crate::body::Part::Torso,
+                            30.0,
+                            0.0,
+                            false,
+                            g.player.pos,
+                            &mut rng,
+                        );
                     }
                     e.timer = 2.0;
                     g.player.pitch = -0.35;
@@ -79,9 +98,15 @@ impl App {
             }
             "fight" | "gore" => {
                 let mut g = self.showroom();
-                for (i, kind) in [Kind::Patient, Kind::Staff, Kind::Runner, Kind::Nurse, Kind::Hound]
-                    .into_iter()
-                    .enumerate()
+                for (i, kind) in [
+                    Kind::Patient,
+                    Kind::Staff,
+                    Kind::Runner,
+                    Kind::Nurse,
+                    Kind::Hound,
+                ]
+                .into_iter()
+                .enumerate()
                 {
                     let to = ahead(g.player.pos, g.player.yaw, 3.0 + i as f32 * 0.7);
                     let at = ahead(to, g.player.yaw + FRAC_PI_2, (i as f32 - 2.0) * 0.7);
@@ -94,7 +119,10 @@ impl App {
                 g.inventory.add(Item::Shotgun, 1);
                 g.loaded[2] = 6;
                 if what == "gore" {
-                    let aim = Commands { aim: true, ..Default::default() };
+                    let aim = Commands {
+                        aim: true,
+                        ..Default::default()
+                    };
                     for _ in 0..5 {
                         g.cooldown = 0.0;
                         g.loaded[2] = 6;
@@ -113,7 +141,13 @@ impl App {
             }
             "case" | "box" => {
                 let mut g = self.chapter_stage(1);
-                for (item, n) in [(Item::Shotgun, 1), (Item::Shells, 8), (Item::FirstAid, 1), (Item::Parts, 1), (Item::Firebomb, 2)] {
+                for (item, n) in [
+                    (Item::Shotgun, 1),
+                    (Item::Shells, 8),
+                    (Item::FirstAid, 1),
+                    (Item::Parts, 1),
+                    (Item::Firebomb, 2),
+                ] {
                     g.inventory.add(item, n);
                 }
                 if what == "box" {
@@ -121,12 +155,22 @@ impl App {
                     g.inventory.deposit(2);
                 }
                 self.start(g);
-                self.show(if what == "case" { Screen::Case } else { Screen::Box });
+                self.show(if what == "case" {
+                    Screen::Case
+                } else {
+                    Screen::Box
+                });
                 self.cursor = 1;
             }
             "safe" => {
                 let mut g = self.chapter_stage(number.saturating_sub(1));
-                let save = g.level.markers.iter().find(|m| m.sign == b'$').map(|m| m.at).ok_or("no safe room")?;
+                let save = g
+                    .level
+                    .markers
+                    .iter()
+                    .find(|m| m.sign == b'$')
+                    .map(|m| m.at)
+                    .ok_or("no safe room")?;
                 let spot = [(0.0, 3.0), (3.0, 0.0), (0.0, -3.0), (-3.0, 0.0)]
                     .into_iter()
                     .map(|(x, z)| (save.0 + x, save.1 + z))
@@ -188,7 +232,8 @@ impl App {
                 self.goal_time = 0.0;
             }
             "ending" => {
-                self.ending = [Ending::Cure, Ending::Spread, Ending::Burn, Ending::Turn][number % 4];
+                self.ending =
+                    [Ending::Cure, Ending::Spread, Ending::Burn, Ending::Turn][number % 4];
                 self.show(Screen::Ending);
                 self.elapsed = 10.0;
             }

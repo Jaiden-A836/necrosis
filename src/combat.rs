@@ -57,21 +57,22 @@ impl Weapon {
     /// Figures for a weapon improved `level` times.
     pub fn specs(self, level: u32) -> Specs {
         let up = 1.0 + 0.2 * level as f32;
-        let base = |damage, pellets, spread, range, cycle, reload, clip, ammo, kick, stopping, noise| {
-            Specs {
-                damage,
-                pellets,
-                spread,
-                range,
-                cycle,
-                reload,
-                clip,
-                ammo,
-                kick,
-                stopping,
-                noise,
-            }
-        };
+        let base =
+            |damage, pellets, spread, range, cycle, reload, clip, ammo, kick, stopping, noise| {
+                Specs {
+                    damage,
+                    pellets,
+                    spread,
+                    range,
+                    cycle,
+                    reload,
+                    clip,
+                    ammo,
+                    kick,
+                    stopping,
+                    noise,
+                }
+            };
         let mut s = match self {
             Weapon::Knife => base(14.0, 1, 0.0, 1.9, 0.5, 0.0, 0, None, 0.0, 14.0, 0.1),
             Weapon::Pistol => base(

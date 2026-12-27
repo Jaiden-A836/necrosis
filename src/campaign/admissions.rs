@@ -1,6 +1,6 @@
 //! Saint Orsola, ground floor: reception, waiting hall and records.
 
-use super::{Chapter, Safe, File, Theme, Trigger};
+use super::{Chapter, File, Safe, Theme, Trigger};
 use crate::enemy::{Kind, Rest};
 use crate::inventory::Item;
 use crate::story::SceneId;

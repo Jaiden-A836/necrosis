@@ -18,6 +18,8 @@ struct Drop {
     life: f32,
     /// Sparks and embers glow and fade instead of staining.
     spark: bool,
+    /// A tongue of fire, which swells and lifts as it burns out.
+    flame: bool,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -91,6 +93,7 @@ impl Gore {
                 size: 0.008 + self.rng.f32() * 0.022,
                 life: 2.5,
                 spark: false,
+                flame: false,
             };
             push(&mut self.drops, MAX_DROPS, drop);
         }
@@ -105,6 +108,22 @@ impl Gore {
                 size: 0.012,
                 life: 0.25 + self.rng.f32() * 0.3,
                 spark: true,
+                flame: false,
+            };
+            push(&mut self.drops, MAX_DROPS, drop);
+        }
+    }
+
+    pub fn flames(&mut self, at: Vec3, dir: Vec3, amount: usize) {
+        for _ in 0..amount {
+            let speed = dir * (2.0 + self.rng.f32() * 3.0) + self.spread(0.5);
+            let drop = Drop {
+                at: at + self.spread(0.05),
+                speed,
+                size: 0.012 + self.rng.f32() * 0.02,
+                life: 0.20 + self.rng.f32() * 0.30,
+                spark: true,
+                flame: true,
             };
             push(&mut self.drops, MAX_DROPS, drop);
         }
@@ -192,7 +211,11 @@ impl Gore {
         let mut landed = Vec::new();
         self.drops.retain_mut(|d| {
             d.life -= dt;
-            d.speed.y -= if d.spark { 4.0 } else { 9.0 } * dt;
+            d.speed.y -= match (d.flame, d.spark) {
+                (true, _) => -3.0,
+                (false, true) => 4.0,
+                (false, false) => 9.0,
+            } * dt;
             let next = d.at + d.speed * dt;
             if d.spark {
                 d.at = next;
@@ -250,6 +273,29 @@ impl Gore {
         let blood = Skin::new(Tex::Plain, [0.32, 0.005, 0.005]).gloss(1.0);
         let spark = Skin::new(Tex::Plain, [1.0, 0.65, 0.2]).glow(3.0);
         for d in &self.drops {
+            if d.flame {
+                // White at the root, then orange, then a dull red.
+                let colour = if d.life > 0.34 {
+                    [1.0, 0.85, 0.45]
+                } else if d.life > 0.16 {
+                    [1.0, 0.42, 0.06]
+                } else {
+                    [0.6, 0.09, 0.02]
+                };
+                let skin = Skin::new(Tex::Plain, colour).glow(2.2);
+                let r = d.size * (1.0 + (0.5 - d.life).max(0.0) * 5.0);
+                let (a, up) = (d.at, Vec3::Y * r);
+                solid.loft(
+                    &[
+                        ring(a.x, a.y - up.y, a.z, r * 0.1, r * 0.1),
+                        ring(a.x, a.y, a.z, r, r),
+                        ring(a.x, a.y + up.y * 1.8, a.z, r * 0.05, r * 0.05),
+                    ],
+                    5,
+                    skin,
+                );
+                continue;
+            }
             let skin = if d.spark { spark } else { blood };
             // Stretched along the way it flies.
             let tail = d.at - d.speed * 0.025;
@@ -300,8 +346,16 @@ impl Gore {
             } else {
                 (0.0, 1.0)
             };
-            let (u, v) = ((side * cos + up * sin) * size, (up * cos - side * sin) * size);
-            marks.decal(s.at - (u + v) * 0.5, u, v, Skin::new(s.tex, [1.0; 3]).gloss(0.85));
+            let (u, v) = (
+                (side * cos + up * sin) * size,
+                (up * cos - side * sin) * size,
+            );
+            marks.decal(
+                s.at - (u + v) * 0.5,
+                u,
+                v,
+                Skin::new(s.tex, [1.0; 3]).gloss(0.85),
+            );
         }
     }
 }

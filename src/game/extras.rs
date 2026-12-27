@@ -57,7 +57,9 @@ impl Fate {
             None => Fate::Buried,
             Some(Kind::Hound | Kind::SplitHound | Kind::Rats | Kind::Crows) => Fate::Torn,
             Some(Kind::Drowned | Kind::Eel | Kind::Weaver) => Fate::Dragged,
-            Some(Kind::Orderly | Kind::Warden | Kind::Lurcher | Kind::Choir | Kind::Mother) => Fate::Thrown,
+            Some(Kind::Orderly | Kind::Warden | Kind::Lurcher | Kind::Choir | Kind::Mother) => {
+                Fate::Thrown
+            }
             Some(Kind::Nurse | Kind::Surgeon) => Fate::Cut,
             Some(_) => Fate::Bitten,
         }
@@ -101,8 +103,19 @@ impl Game {
         for m in &self.level.markers {
             let out = wall_side(&self.level, m.cell);
             match m.sign {
-                b'W' => self.windows.push(Window { at: m.at, out, pane: Pane::Whole, knock: None }),
-                b'S' => self.strongbox = Some(Strongbox { at: m.at, out, open: false }),
+                b'W' => self.windows.push(Window {
+                    at: m.at,
+                    out,
+                    pane: Pane::Whole,
+                    knock: None,
+                }),
+                b'S' => {
+                    self.strongbox = Some(Strongbox {
+                        at: m.at,
+                        out,
+                        open: false,
+                    })
+                }
                 _ => {}
             }
         }
@@ -135,7 +148,11 @@ impl Game {
                     e.yaw = heading(at, p);
                     e.wake();
                     self.enemies.push(e);
-                    self.gore.chunks(Vec3::new(at.0, 1.4, at.1), Vec3::new(-w.out.0, 0.2, -w.out.1), 8);
+                    self.gore.chunks(
+                        Vec3::new(at.0, 1.4, at.1),
+                        Vec3::new(-w.out.0, 0.2, -w.out.1),
+                        8,
+                    );
                     self.out.push(Out::Sfx(Sfx::Crash, 1.0));
                 }
                 None => {}
@@ -165,7 +182,9 @@ impl Game {
 
     /// Tries a code on the safe in this chapter.
     pub fn try_safe(&mut self, code: [u8; 3]) -> bool {
-        let Some(safe) = self.info().safe else { return false };
+        let Some(safe) = self.info().safe else {
+            return false;
+        };
         if safe.code != code {
             self.out.push(Out::Sfx(Sfx::Empty, 0.8));
             return false;
@@ -197,10 +216,17 @@ impl Game {
         } else {
             (0..self.enemies.len())
                 .filter(|&i| self.enemies[i].threat())
-                .min_by(|&a, &b| dist(self.enemies[a].pos, p).total_cmp(&dist(self.enemies[b].pos, p)))
+                .min_by(|&a, &b| {
+                    dist(self.enemies[a].pos, p).total_cmp(&dist(self.enemies[b].pos, p))
+                })
         };
         let fate = Fate::of(killer.map(|i| self.enemies[i].kind));
-        self.dying = Some(Dying { fate, killer, age: 0.0, bled: 0.0 });
+        self.dying = Some(Dying {
+            fate,
+            killer,
+            age: 0.0,
+            bled: 0.0,
+        });
     }
 
     /// Carries the death on while the player watches.
@@ -210,12 +236,14 @@ impl Game {
         let Some(mut d) = self.dying else { return };
         d.age += dt;
         let (p, yaw) = (self.player.pos, self.player.yaw);
-        if let Some(i) = d.killer {
-            let e = &mut self.enemies[i];
+        if let Some(e) = d.killer.and_then(|i| self.enemies.get_mut(i)) {
             let near = if d.fate == Fate::Thrown { 1.3 } else { 0.95 };
             let to = self.level.collide(ahead(p, yaw, near), 0.2);
             let ease = (dt * 6.0).min(1.0);
-            e.pos = (e.pos.0 + (to.0 - e.pos.0) * ease, e.pos.1 + (to.1 - e.pos.1) * ease);
+            e.pos = (
+                e.pos.0 + (to.0 - e.pos.0) * ease,
+                e.pos.1 + (to.1 - e.pos.1) * ease,
+            );
             e.yaw = heading(e.pos, p);
             e.mode = Mode::Attack;
         }
@@ -276,28 +304,45 @@ impl Game {
         let wood = Skin::new(Tex::Wood, [0.45, 0.32, 0.22]).gloss(0.2);
         let dark = Skin::new(Tex::Plain, [0.02, 0.03, 0.05]).gloss(0.35);
         for w in &self.windows {
-            let at = Mat4::from_translation(v(w.at.0, 0.0, w.at.1)) * Mat4::from_rotation_y(turn(w.out));
+            let at =
+                Mat4::from_translation(v(w.at.0, 0.0, w.at.1)) * Mat4::from_rotation_y(turn(w.out));
             let z = -CELL / 2.0 + 0.05;
             let mut m = Mesh::new();
-            m.block(v(1.4, 1.1, 0.03), Mat4::from_translation(v(0.0, 1.6, z)), dark);
+            m.block(
+                v(1.4, 1.1, 0.03),
+                Mat4::from_translation(v(0.0, 1.6, z)),
+                dark,
+            );
             for y in [1.02, 2.18] {
-                m.block(v(1.55, 0.08, 0.1), Mat4::from_translation(v(0.0, y, z + 0.03)), wood);
+                m.block(
+                    v(1.55, 0.08, 0.1),
+                    Mat4::from_translation(v(0.0, y, z + 0.03)),
+                    wood,
+                );
             }
             for x in [-0.73, 0.0, 0.73] {
-                m.block(v(0.07, 1.16, 0.09), Mat4::from_translation(v(x, 1.6, z + 0.03)), wood);
+                m.block(
+                    v(0.07, 1.16, 0.09),
+                    Mat4::from_translation(v(x, 1.6, z + 0.03)),
+                    wood,
+                );
             }
             match w.pane {
                 Pane::Boarded => {
                     for (k, lean) in [(0, 0.12), (1, -0.09), (2, 0.05)] {
-                        let place = Mat4::from_translation(v(0.0, 1.25 + k as f32 * 0.35, z + 0.12))
-                            * Mat4::from_rotation_z(lean);
+                        let place =
+                            Mat4::from_translation(v(0.0, 1.25 + k as f32 * 0.35, z + 0.12))
+                                * Mat4::from_rotation_z(lean);
                         m.block(v(1.75, 0.2, 0.05), place, wood.shade(0.8));
                     }
                 }
                 Pane::Broken => {
-                    let glass = Skin::new(Tex::Plain, [0.5, 0.6, 0.65]).gloss(1.0).glow(0.08);
+                    let glass = Skin::new(Tex::Plain, [0.5, 0.6, 0.65])
+                        .gloss(1.0)
+                        .glow(0.08);
                     for (x, y, lean) in [(-0.55, 1.15, 0.7), (0.5, 2.0, -0.5), (0.3, 1.12, -0.9)] {
-                        let place = Mat4::from_translation(v(x, y, z + 0.06)) * Mat4::from_rotation_z(lean);
+                        let place =
+                            Mat4::from_translation(v(x, y, z + 0.06)) * Mat4::from_rotation_z(lean);
                         m.block(v(0.06, 0.34, 0.012), place, glass);
                     }
                 }
@@ -306,32 +351,61 @@ impl Game {
                     if w.knock.is_some() {
                         let sway = (self.time * 3.0).sin() * 0.2;
                         let shade = Skin::new(Tex::Flesh, [0.35, 0.3, 0.28]);
-                        m.block(v(0.3, 0.36, 0.02), Mat4::from_translation(v(sway, 1.75, z + 0.025)), shade);
-                        m.block(v(0.14, 0.2, 0.02), Mat4::from_translation(v(sway + 0.28, 1.5, z + 0.03)), shade);
+                        m.block(
+                            v(0.3, 0.36, 0.02),
+                            Mat4::from_translation(v(sway, 1.75, z + 0.025)),
+                            shade,
+                        );
+                        m.block(
+                            v(0.14, 0.2, 0.02),
+                            Mat4::from_translation(v(sway + 0.28, 1.5, z + 0.03)),
+                            shade,
+                        );
                     }
                 }
             }
             // Spare planks lean under it until they are used.
             if w.pane == Pane::Whole {
-                let lean = Mat4::from_translation(v(0.95, 0.55, z + 0.18)) * Mat4::from_rotation_z(0.18);
+                let lean =
+                    Mat4::from_translation(v(0.95, 0.55, z + 0.18)) * Mat4::from_rotation_z(0.18);
                 m.block(v(0.18, 1.1, 0.05), lean, wood.shade(0.8));
             }
             out.add(&m, at);
         }
         if let Some(s) = self.strongbox {
-            let at = Mat4::from_translation(v(s.at.0, 0.0, s.at.1)) * Mat4::from_rotation_y(turn(s.out));
+            let at =
+                Mat4::from_translation(v(s.at.0, 0.0, s.at.1)) * Mat4::from_rotation_y(turn(s.out));
             let z = -CELL / 2.0 + 0.35;
             let steel = Skin::new(Tex::Metal, [0.35, 0.38, 0.36]).gloss(0.7);
-            let brass = Skin::new(Tex::Metal, [0.9, 0.75, 0.35]).gloss(0.9).glow(if s.open { 0.0 } else { 0.12 });
+            let brass = Skin::new(Tex::Metal, [0.9, 0.75, 0.35])
+                .gloss(0.9)
+                .glow(if s.open { 0.0 } else { 0.12 });
             let mut m = Mesh::new();
-            m.block(v(0.8, 0.9, 0.6), Mat4::from_translation(v(0.0, 0.45, z)), steel);
+            m.block(
+                v(0.8, 0.9, 0.6),
+                Mat4::from_translation(v(0.0, 0.45, z)),
+                steel,
+            );
             if s.open {
-                let door = Mat4::from_translation(v(-0.4, 0.45, z + 0.62)) * Mat4::from_rotation_y(1.5);
+                let door =
+                    Mat4::from_translation(v(-0.4, 0.45, z + 0.62)) * Mat4::from_rotation_y(1.5);
                 m.block(v(0.66, 0.76, 0.06), door, steel.shade(0.8));
-                m.block(v(0.6, 0.7, 0.02), Mat4::from_translation(v(0.0, 0.45, z + 0.31)), dark);
+                m.block(
+                    v(0.6, 0.7, 0.02),
+                    Mat4::from_translation(v(0.0, 0.45, z + 0.31)),
+                    dark,
+                );
             } else {
-                m.block(v(0.16, 0.16, 0.06), Mat4::from_translation(v(0.0, 0.55, z + 0.32)), brass);
-                m.block(v(0.04, 0.22, 0.05), Mat4::from_translation(v(0.22, 0.55, z + 0.32)), brass);
+                m.block(
+                    v(0.16, 0.16, 0.06),
+                    Mat4::from_translation(v(0.0, 0.55, z + 0.32)),
+                    brass,
+                );
+                m.block(
+                    v(0.04, 0.22, 0.05),
+                    Mat4::from_translation(v(0.22, 0.55, z + 0.32)),
+                    brass,
+                );
             }
             out.add(&m, at);
         }

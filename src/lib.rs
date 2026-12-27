@@ -18,6 +18,7 @@ pub mod player;
 pub mod save;
 pub mod scene;
 pub mod story;
+pub mod street;
 pub mod synth;
 pub mod texture;
 pub mod ui;

@@ -137,7 +137,11 @@ impl RawFrame {
         };
         for (i, (to, beam)) in raw.beams.iter_mut().zip(&w.beams).enumerate() {
             let Some(b) = beam else { continue };
-            let up = if b.dir.y.abs() > 0.95 { Vec3::X } else { Vec3::Y };
+            let up = if b.dir.y.abs() > 0.95 {
+                Vec3::X
+            } else {
+                Vec3::Y
+            };
             let angle = (b.spread * 2.0 + 4.0).min(170.0).to_radians();
             let half = b.spread.to_radians();
             // The torch starts past the hands, so what Rick holds casts no shadow.
@@ -312,10 +316,7 @@ fn uniform_entry() -> wgpu::BindGroupLayoutEntry {
     }
 }
 
-fn layout(
-    device: &wgpu::Device,
-    entries: &[wgpu::BindGroupLayoutEntry],
-) -> wgpu::BindGroupLayout {
+fn layout(device: &wgpu::Device, entries: &[wgpu::BindGroupLayoutEntry]) -> wgpu::BindGroupLayout {
     device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
         label: None,
         entries,
@@ -441,7 +442,9 @@ fn paint_all(device: &wgpu::Device, queue: &wgpu::Queue) -> wgpu::TextureView {
     std::thread::scope(|s| {
         let painted: Vec<_> = LAYERS
             .chunks(LAYERS.len().div_ceil(4))
-            .map(|some| s.spawn(move || some.iter().map(|&t| texture::paint(t)).collect::<Vec<_>>()))
+            .map(|some| {
+                s.spawn(move || some.iter().map(|&t| texture::paint(t)).collect::<Vec<_>>())
+            })
             .collect();
         let layers = painted.into_iter().flat_map(|t| match t.join() {
             Ok(layers) => layers,
@@ -710,7 +713,10 @@ impl Gpu {
             return;
         }
         let zoom = ((output.1 as f32 / ROWS as f32).round() as u32).max(1);
-        let small = (output.0.div_ceil(zoom).max(1), output.1.div_ceil(zoom).max(1));
+        let small = (
+            output.0.div_ceil(zoom).max(1),
+            output.1.div_ceil(zoom).max(1),
+        );
         let drawn = wgpu::TextureUsages::RENDER_ATTACHMENT;
         let make = |format| {
             picture(&self.device, (small.0, small.1, 1), format, 1, drawn)
@@ -771,7 +777,13 @@ impl Gpu {
         self.stains.fill(&self.device, &self.queue, &world.stains);
     }
 
-    fn draw(&mut self, world: Option<&World>, canvas: &Canvas, to: &wgpu::TextureView, output: (u32, u32)) {
+    fn draw(
+        &mut self,
+        world: Option<&World>,
+        canvas: &Canvas,
+        to: &wgpu::TextureView,
+        output: (u32, u32),
+    ) {
         self.resize(output, (canvas.w as u32, canvas.h as u32));
         let Some(small) = self.pictures.as_ref().map(|p| p.small) else {
             return;
@@ -877,7 +889,12 @@ impl Gpu {
             1,
             wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
         );
-        self.draw(world, canvas, &target.create_view(&Default::default()), (w, h));
+        self.draw(
+            world,
+            canvas,
+            &target.create_view(&Default::default()),
+            (w, h),
+        );
         let stride = (w * 4).next_multiple_of(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT);
         let buffer = self.device.create_buffer(&wgpu::BufferDescriptor {
             label: None,

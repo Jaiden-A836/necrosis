@@ -183,8 +183,7 @@ impl Level {
                 let near = |(dc, dr): (i32, i32)| self.open((cell.0 + dc, cell.1 + dr));
                 let around = (-1..=1).flat_map(|a| (-1..=1).map(move |b| (a, b)));
                 if around.into_iter().any(near) {
-                    self.walls
-                        .push(Aabb::around(at, CELL / 2.0, CELL / 2.0));
+                    self.walls.push(Aabb::around(at, CELL / 2.0, CELL / 2.0));
                 }
             }
             b'D' | b'A' | b'B' | b'C' => {
@@ -382,13 +381,8 @@ impl Level {
     /// Whether an enemy may walk through a cell.
     fn foe_can_enter(&self, c: Cell) -> bool {
         self.clear(c)
-            && !self
-                .room(c)
-                .is_some_and(|r| self.safe[usize::from(r)])
-            && !self
-                .doors
-                .iter()
-                .any(|d| d.cell == c && d.lock.is_some())
+            && !self.room(c).is_some_and(|r| self.safe[usize::from(r)])
+            && !self.doors.iter().any(|d| d.cell == c && d.lock.is_some())
     }
 
     /// A random open cell for an enemy, more than 6 m from `avoid` when it can be.
@@ -552,9 +546,12 @@ mod tests {
     fn a_lamp_is_kept_inside_its_room() {
         let l = level();
         let (lo, hi) = l.lit_box((6, 2));
-        assert_eq!((lo, hi.0), (
-            (l.center((5, 1)).0 - 1.5, l.center((5, 1)).1 - 1.5),
-            l.center((7, 1)).0 + 1.5
-        ));
+        assert_eq!(
+            (lo, hi.0),
+            (
+                (l.center((5, 1)).0 - 1.5, l.center((5, 1)).1 - 1.5),
+                l.center((7, 1)).0 + 1.5
+            )
+        );
     }
 }

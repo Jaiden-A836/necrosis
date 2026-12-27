@@ -64,5 +64,6 @@ fn spread(i: u32, at: vec3f) -> f32 {
     let edge = saturate(1.0 - far / b.eye.w);
     // Close things, the hands above all, must not burn out to white.
     let near = 0.07 + 0.93 * smoothstep(0.3, 1.25, far);
-    return near * cone * hot * edge * edge / (1.0 + 0.10 * far + 0.045 * far * far);
+    // Only falls off past a few metres, so a wall up close keeps its detail.
+    return near * cone * hot * edge * edge / (1.15 + 0.14 * far + 0.045 * far * far);
 }

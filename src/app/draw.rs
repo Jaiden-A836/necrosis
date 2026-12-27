@@ -45,13 +45,13 @@ fn wrap(text: &str, width: usize) -> Vec<String> {
 fn edges(c: &mut Canvas, color: u32, strength: f32) {
     let (w, h) = c.size();
     let depth = h / 5;
-    let step = (depth / 24).max(1);
-    for i in (0..depth).step_by(step as usize) {
+    // Each side runs the whole way, so the corners deepen with no seam.
+    for i in 0..depth {
         let a = strength * (1.0 - i as f32 / depth as f32).powi(2);
-        c.rect_alpha(0, i, w, step, color, a);
-        c.rect_alpha(0, h - i - step, w, step, color, a);
-        c.rect_alpha(i, depth, step, h - depth * 2, color, a);
-        c.rect_alpha(w - i - step, depth, step, h - depth * 2, color, a);
+        c.rect_alpha(0, i, w, 1, color, a);
+        c.rect_alpha(0, h - i - 1, w, 1, color, a);
+        c.rect_alpha(i, 0, 1, h, color, a);
+        c.rect_alpha(w - i - 1, 0, 1, h, color, a);
     }
 }
 
@@ -79,7 +79,12 @@ impl App {
         let distance = 4.0;
         let scale = 2.0 * distance * (fov.to_radians() / 2.0).tan() / h as f32;
         let mut moving = Mesh::new();
-        for (i, (rect, slot)) in self.slot_rects().iter().zip(&self.game.inventory.slots).enumerate() {
+        for (i, (rect, slot)) in self
+            .slot_rects()
+            .iter()
+            .zip(&self.game.inventory.slots)
+            .enumerate()
+        {
             let Some(slot) = slot else { continue };
             let centre = Vec3::new(
                 (rect.x + rect.w / 2 - w / 2) as f32 * scale,
@@ -90,8 +95,20 @@ impl App {
             let spin = if chosen { self.time * 1.6 } else { 1.1 };
             let long = slot.item.weapon();
             let handgun = matches!(slot.item, Item::Pistol | Item::Magnum);
-            let size = rect.w as f32 * scale * if handgun { 2.6 } else if long { 1.25 } else { 2.3 };
-            let middle = if long { Vec3::new(0.0, -0.03, 0.12) } else { Vec3::new(0.0, -0.11, 0.0) };
+            let size = rect.w as f32
+                * scale
+                * if handgun {
+                    2.6
+                } else if long {
+                    1.25
+                } else {
+                    2.3
+                };
+            let middle = if long {
+                Vec3::new(0.0, -0.03, 0.12)
+            } else {
+                Vec3::new(0.0, -0.11, 0.0)
+            };
             let place = Mat4::from_translation(centre)
                 * Mat4::from_rotation_x(0.35)
                 * Mat4::from_rotation_y(spin)
@@ -100,7 +117,13 @@ impl App {
             scene::item(slot.item, &mut moving, place);
         }
         let all = (Vec3::splat(-100.0), Vec3::splat(100.0));
-        let lamp = |eye, color| Lamp { eye, color, reach: 9.0, low: all.0, high: all.1 };
+        let lamp = |eye, color| Lamp {
+            eye,
+            color,
+            reach: 9.0,
+            low: all.0,
+            high: all.1,
+        };
         World {
             camera: Camera {
                 eye: Vec3::ZERO,
@@ -147,17 +170,33 @@ impl App {
             Screen::Ending => self.draw_ending(c),
         }
         for (i, b) in self.buttons().iter().enumerate() {
-            ui::button(c, b.rect, &b.label, i == self.cursor, b.action == Action::Quit);
+            ui::button(
+                c,
+                b.rect,
+                &b.label,
+                i == self.cursor,
+                b.action == Action::Quit,
+            );
         }
     }
 
     fn draw_menu(&self, c: &mut Canvas) {
         let (w, h) = self.view;
-        c.rect_alpha(0, 0, w / 2, h, 0, 0.45);
+        let shade = w * 2 / 3;
+        for x in (0..shade).step_by(2) {
+            c.rect_alpha(x, 0, 2, h, 0, 0.65 * (1.0 - x as f32 / shade as f32));
+        }
         let x = w / 12;
         ui::text(c, x, h / 5, "NECROSIS", (HERO.0 * 2, HERO.1 * 2), BONE);
         c.rect(x, h / 5 + HERO.1 * 2 + 6, HERO.0 * 16, 3, BLOOD);
-        ui::text(c, x, h / 5 + HERO.1 * 2 + 20, "THEY GET BACK UP", TITLE, BLOOD);
+        ui::text(
+            c,
+            x,
+            h / 5 + HERO.1 * 2 + 20,
+            "THEY GET BACK UP",
+            TITLE,
+            BLOOD,
+        );
         if let Some(e) = &self.store.error {
             ui::text(c, x, h - 30, e, SMALL, AMBER);
         }
@@ -167,9 +206,30 @@ impl App {
     fn draw_difficulty(&self, c: &mut Canvas) {
         let (w, h) = self.view;
         c.rect_alpha(0, 0, w, h, 0, 0.7);
-        ui::center(c, w / 2, h / 4, "HOW HARD SHOULD THE NIGHT BE?", TITLE, BONE);
-        ui::center(c, w / 2, h / 4 + 44, "Standard: ammunition is scarce and they hit hard.", LABEL, DIM);
-        ui::center(c, w / 2, h / 4 + 66, "Assisted: more supplies, less damage, surer shots.", LABEL, DIM);
+        ui::center(
+            c,
+            w / 2,
+            h / 4,
+            "HOW HARD SHOULD THE NIGHT BE?",
+            TITLE,
+            BONE,
+        );
+        ui::center(
+            c,
+            w / 2,
+            h / 4 + 44,
+            "Standard: ammunition is scarce and they hit hard.",
+            LABEL,
+            DIM,
+        );
+        ui::center(
+            c,
+            w / 2,
+            h / 4 + 66,
+            "Assisted: more supplies, less damage, surer shots.",
+            LABEL,
+            DIM,
+        );
     }
 
     fn draw_shade(&self, c: &mut Canvas, title: &str) {
@@ -179,7 +239,7 @@ impl App {
         if self.screen == Screen::Paused && !self.game.prologue {
             let keys = [
                 "WASD move    Shift run    C crouch    Q turn round    F torch",
-                "Right mouse aim    Left mouse fire (knife when not aiming)    R reload",
+                "Right mouse aim    Left mouse fire    R reload",
                 "1-5 weapons    E use, finish, kick    Tab case    V heal    G firebomb    H flash",
             ];
             for (i, line) in keys.iter().enumerate() {
@@ -228,7 +288,14 @@ impl App {
                 let width = (w as f32 * 0.4 * left) as i32;
                 c.rect(w / 2 - width / 2, h * 2 / 3 - 14, width, 4, BLOOD);
             } else {
-                ui::text(c, w - 180, h - bar / 2 - 7, "SPACE next   TAB skip", SMALL, DIM);
+                ui::text(
+                    c,
+                    w - 180,
+                    h - bar / 2 - 7,
+                    "SPACE next   TAB skip",
+                    SMALL,
+                    DIM,
+                );
             }
             return;
         }
@@ -247,7 +314,13 @@ impl App {
         if p.aiming && g.weapon != Weapon::Knife {
             let gap = 6 + (g.recoil * 14.0) as i32;
             for (dx, dy) in [(1, 0), (-1, 0), (0, 1), (0, -1)] {
-                c.line(w / 2 + dx * gap, h / 2 + dy * gap, w / 2 + dx * (gap + 5), h / 2 + dy * (gap + 5), BONE);
+                c.line(
+                    w / 2 + dx * gap,
+                    h / 2 + dy * gap,
+                    w / 2 + dx * (gap + 5),
+                    h / 2 + dy * (gap + 5),
+                    BONE,
+                );
             }
         }
         self.draw_condition(c);
@@ -276,10 +349,23 @@ impl App {
             ui::center(c, w / 2, h / 5, text, LABEL, BONE);
         }
         if let Some(grab) = g.grab {
-            ui::center(c, w / 2, h * 3 / 5, "BREAK FREE!  E / LEFT MOUSE", TITLE, BLOOD);
+            ui::center(
+                c,
+                w / 2,
+                h * 3 / 5,
+                "BREAK FREE!  E / LEFT MOUSE",
+                TITLE,
+                BLOOD,
+            );
             let width = 260;
             c.frame(w / 2 - width / 2, h * 3 / 5 + 34, width, 10, BONE);
-            c.rect(w / 2 - width / 2, h * 3 / 5 + 34, width * grab.struggle as i32 / STRUGGLE as i32, 10, BLOOD);
+            c.rect(
+                w / 2 - width / 2,
+                h * 3 / 5 + 34,
+                width * grab.struggle as i32 / STRUGGLE as i32,
+                10,
+                BLOOD,
+            );
         } else if let Some(prompt) = g.prompt() {
             ui::center(c, w / 2, h * 2 / 3, &format!("[E] {prompt}"), LABEL, BONE);
         }
@@ -324,7 +410,11 @@ impl App {
 
     fn draw_subtitle(&self, c: &mut Canvas, who: Who, text: &str, thought: bool) {
         let (w, h) = self.view;
-        let size = if self.store.data.settings.big_subtitles { TITLE } else { LABEL };
+        let size = if self.store.data.settings.big_subtitles {
+            TITLE
+        } else {
+            LABEL
+        };
         let max = ((w - 160) / size.0).clamp(20, 76) as usize;
         let lines = wrap(text, max);
         let line_h = size.1 + 6;
@@ -339,18 +429,35 @@ impl App {
             0.6,
         );
         if !thought {
-            ui::center(c, w / 2, top, who.name(), SMALL, AMBER);
+            // A voice on the radio is nobody in the room.
+            let name = if text.starts_with("(radio)") {
+                "DISPATCH"
+            } else {
+                who.name()
+            };
+            ui::center(c, w / 2, top, name, SMALL, AMBER);
         }
         for (i, line) in lines.iter().enumerate() {
             let color = if thought { rgb(168, 190, 206) } else { BONE };
-            ui::center(c, w / 2, top + line_h + i as i32 * line_h, line, size, color);
+            ui::center(
+                c,
+                w / 2,
+                top + line_h + i as i32 * line_h,
+                line,
+                size,
+                color,
+            );
         }
     }
 
     fn draw_case(&self, c: &mut Canvas) {
         let (w, h) = self.view;
         c.rect_alpha(0, 0, w, h / 5 - 12, 0, 0.8);
-        let title = if self.screen == Screen::Box { "ITEM BOX" } else { "CASE" };
+        let title = if self.screen == Screen::Box {
+            "ITEM BOX"
+        } else {
+            "CASE"
+        };
         let held: Vec<&str> = (0..3)
             .filter(|&k| self.game.keys[k] && !self.game.prologue)
             .map(|k| self.game.info().keys[k])
@@ -368,7 +475,14 @@ impl App {
                 (true, false) => BONE,
                 _ => rgb(70, 66, 58),
             };
-            ui::panel(c, *rect, 0, if slot.is_some() { 0.0 } else { 0.55 }, border, 2);
+            ui::panel(
+                c,
+                *rect,
+                0,
+                if slot.is_some() { 0.0 } else { 0.55 },
+                border,
+                2,
+            );
             if let Some(slot) = slot {
                 if slot.count > 1 {
                     let text = slot.count.to_string();
@@ -380,7 +494,14 @@ impl App {
         if self.screen == Screen::Box {
             for (i, (rect, slot)) in self.stored_rects().iter().zip(&inv.stored).enumerate() {
                 let chosen = i == self.cursor && self.stored_side;
-                ui::panel(c, *rect, 0, 0.7, if chosen { BONE } else { rgb(70, 66, 58) }, 1);
+                ui::panel(
+                    c,
+                    *rect,
+                    0,
+                    0.7,
+                    if chosen { BONE } else { rgb(70, 66, 58) },
+                    1,
+                );
                 let text = format!("{}  x{}", slot.item.name(), slot.count);
                 ui::text(c, rect.x + 8, rect.y + 4, &text, SMALL, BONE);
             }
@@ -391,7 +512,14 @@ impl App {
         let top = h * 2 / 3;
         c.rect_alpha(0, top, w, h - top, 0, 0.85);
         if let Some((item, count)) = self.selected() {
-            ui::center(c, w / 2, top + 22, &format!("{}  x{count}", item.name()), TITLE, BONE);
+            ui::center(
+                c,
+                w / 2,
+                top + 22,
+                &format!("{}  x{count}", item.name()),
+                TITLE,
+                BONE,
+            );
             for (i, line) in wrap(item.about(), 70).iter().enumerate() {
                 ui::center(c, w / 2, top + 58 + i as i32 * 22, line, LABEL, DIM);
             }
@@ -411,15 +539,41 @@ impl App {
     fn draw_file(&self, c: &mut Canvas) {
         let (w, h) = self.view;
         c.rect_alpha(0, 0, w, h, 0, 0.6);
-        let Some(file) = self.game.info().files.get(self.file) else { return };
-        let page = Rect::new(w / 2 - 280, h / 10, 560, h * 4 / 5);
+        let Some(file) = self.game.info().files.get(self.file) else {
+            return;
+        };
+        let lines = wrap(file.text, 58);
+        // The page is as long as what is written on it.
+        let tall = lines.len() as i32 * 30 + 170;
+        let page = Rect::new(w / 2 - 360, (h - tall) / 2, 720, tall);
         ui::panel(c, page, PAPER, 0.97, rgb(120, 108, 84), 3);
-        c.text_center(w / 2, page.y + 30, &file.title.to_uppercase(), 2, INK);
-        c.rect(page.x + 40, page.y + 58, page.w - 80, 2, INK);
-        for (i, line) in wrap(file.text, 56).iter().enumerate() {
-            c.text(page.x + 56, page.y + 82 + i as i32 * 20, line, 1, INK);
+        ui::center(
+            c,
+            w / 2,
+            page.y + 30,
+            &file.title.to_uppercase(),
+            TITLE,
+            INK,
+        );
+        c.rect(page.x + 40, page.y + 66, page.w - 80, 2, INK);
+        for (i, line) in lines.iter().enumerate() {
+            ui::text(
+                c,
+                page.x + 66,
+                page.y + 96 + i as i32 * 30,
+                line,
+                (10, 20),
+                INK,
+            );
         }
-        c.text_center(w / 2, page.y + page.h - 30, "[E] put it down", 1, INK);
+        ui::center(
+            c,
+            w / 2,
+            page.y + page.h - 34,
+            "[E] put it down",
+            LABEL,
+            INK,
+        );
     }
 
     fn draw_safe(&self, c: &mut Canvas) {
@@ -427,10 +581,26 @@ impl App {
         c.rect_alpha(0, 0, w, h, 0, 0.7);
         ui::center(c, w / 2, h / 4, "SAFE", TITLE, BONE);
         for i in 0..3 {
-            let rect = ui::Rect { x: w / 2 - 130 + i as i32 * 90, y: h / 2 - 50, w: 80, h: 100 };
-            let border = if i == self.cursor { AMBER } else { rgb(70, 66, 58) };
+            let rect = ui::Rect {
+                x: w / 2 - 130 + i as i32 * 90,
+                y: h / 2 - 50,
+                w: 80,
+                h: 100,
+            };
+            let border = if i == self.cursor {
+                AMBER
+            } else {
+                rgb(70, 66, 58)
+            };
             ui::panel(c, rect, 0, 0.9, border, 2);
-            ui::center(c, rect.x + 40, rect.y + 34, &self.dial[i].to_string(), HERO, BONE);
+            ui::center(
+                c,
+                rect.x + 40,
+                rect.y + 34,
+                &self.dial[i].to_string(),
+                HERO,
+                BONE,
+            );
         }
         let help = "LEFT RIGHT dial    UP DOWN turn    ENTER try    ESC close";
         ui::center(c, w / 2, h * 3 / 4, help, SMALL, DIM);
@@ -447,7 +617,14 @@ impl App {
             ui::center(c, w / 2, h / 3 + 90, d.fate.line(), LABEL, BONE);
         }
         if self.elapsed > 1.0 {
-            ui::center(c, w / 2, h / 3, "YOU ARE DEAD", (HERO.0 * 2, HERO.1 * 2), BLOOD);
+            ui::center(
+                c,
+                w / 2,
+                h / 3,
+                "YOU ARE DEAD",
+                (HERO.0 * 2, HERO.1 * 2),
+                BLOOD,
+            );
         }
     }
 

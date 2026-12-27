@@ -1,6 +1,6 @@
 //! The surgical wards, where they tried to learn how to kill what would not die.
 
-use super::{Chapter, Safe, File, Theme, Trigger};
+use super::{Chapter, File, Safe, Theme, Trigger};
 use crate::enemy::{Kind, Rest};
 use crate::inventory::Item;
 use crate::story::SceneId;

@@ -20,23 +20,24 @@ pub struct Fitting {
 
 const DADO: f32 = 1.1;
 
-fn skin(tex: Tex, tint: [f32; 3]) -> Skin {
+pub(crate) fn skin(tex: Tex, tint: [f32; 3]) -> Skin {
     Skin::new(tex, tint)
 }
 
 fn hash(c: Cell, salt: u32) -> u32 {
-    let mut h = (c.0 as u32).wrapping_mul(0x9E37_79B1) ^ (c.1 as u32).wrapping_mul(0x85EB_CA77) ^ salt;
+    let mut h =
+        (c.0 as u32).wrapping_mul(0x9E37_79B1) ^ (c.1 as u32).wrapping_mul(0x85EB_CA77) ^ salt;
     h ^= h >> 15;
     h = h.wrapping_mul(0x2C1B_3C6D);
     h ^ (h >> 13)
 }
 
-fn block(m: &mut Mesh, at: Vec3, size: Vec3, s: Skin) {
+pub(crate) fn block(m: &mut Mesh, at: Vec3, size: Vec3, s: Skin) {
     m.block(size, Mat4::from_translation(at), s);
 }
 
 /// A tube standing or lying between two points.
-fn rod(m: &mut Mesh, a: Vec3, b: Vec3, r: f32, sides: u32, s: Skin) {
+pub(crate) fn rod(m: &mut Mesh, a: Vec3, b: Vec3, r: f32, sides: u32, s: Skin) {
     let d = (b - a).normalize_or(Vec3::Y) * 0.01;
     m.loft(
         &[
@@ -59,7 +60,8 @@ pub fn fittings(level: &Level) -> Vec<Fitting> {
             let sign = level.sign(cell);
             // Street lamps stand at the kerb, never in the road.
             let kerb = sign == b',' && c % 3 == 2 && r > 0 && !level.open((c, r - 1));
-            let lit = c % 3 == 2 && r % 3 == 2 && sign != b',' || kerb || matches!(sign, b'$' | b'&');
+            let lit =
+                c % 3 == 2 && r % 3 == 2 && sign != b',' || kerb || matches!(sign, b'$' | b'&');
             if !level.open(cell) || level.room(cell).is_none() || !lit || sign == b'L' {
                 continue;
             }
@@ -84,14 +86,16 @@ pub fn build(level: &Level, theme: &Theme) -> Mesh {
     let mut m = Mesh::new();
     let wall = skin(theme.wall, theme.wall_tint).span(1.6);
     let dado = skin(theme.dado, theme.dado_tint).span(1.1);
-    let floor = skin(theme.floor, theme.floor_tint).span(1.5).gloss(0.25 + theme.gore * 0.2);
+    let floor = skin(theme.floor, theme.floor_tint)
+        .span(1.5)
+        .gloss(0.25 + theme.gore * 0.2);
     let ceiling = skin(Tex::Ceiling, theme.ceiling_tint).span(1.5);
     let trim = skin(Tex::Wood, [0.30, 0.22, 0.17]).gloss(0.3);
     let half = CELL / 2.0;
     for r in 0..level.rows {
         for c in 0..level.cols {
             let cell = (c, r);
-            if !level.open(cell) {
+            if !level.open(cell) || outdoors(level) {
                 continue;
             }
             let (x, z) = level.center(cell);
@@ -141,7 +145,12 @@ pub fn build(level: &Level, theme: &Theme) -> Mesh {
                 } else {
                     (wall, WALL_H)
                 };
-                m.panel(corner, along * CELL, Vec3::Y * (DADO - y), if outside { low } else { dado });
+                m.panel(
+                    corner,
+                    along * CELL,
+                    Vec3::Y * (DADO - y),
+                    if outside { low } else { dado },
+                );
                 m.panel(
                     corner + Vec3::Y * (DADO - y),
                     along * CELL,
@@ -161,12 +170,21 @@ pub fn build(level: &Level, theme: &Theme) -> Mesh {
                 let h = hash(next, hash(cell, 3));
                 if (h % 100) as f32 / 100.0 < theme.gore * 0.28 {
                     let size = 0.7 + (h >> 8 & 15) as f32 * 0.07;
-                    let tex = if h >> 12 & 1 == 0 { Tex::Splatter } else { Tex::Smear };
+                    let tex = if h >> 12 & 1 == 0 {
+                        Tex::Splatter
+                    } else {
+                        Tex::Smear
+                    };
                     let slide = ((h >> 16 & 31) as f32 / 31.0 - 0.5) * (CELL - size);
                     let at = Vec3::new(x, 0.4 + (h >> 24 & 15) as f32 * 0.08, z)
                         + out * (half - 0.012)
                         + along * (slide - size / 2.0);
-                    m.decal(at, along * size, Vec3::Y * size, skin(tex, [0.8; 3]).gloss(0.6));
+                    m.decal(
+                        at,
+                        along * size,
+                        Vec3::Y * size,
+                        skin(tex, [0.8; 3]).gloss(0.6),
+                    );
                 }
             }
             if level.open(cell) && (hash(cell, 9) % 100) as f32 / 100.0 < theme.gore * 0.2 {
@@ -181,15 +199,30 @@ pub fn build(level: &Level, theme: &Theme) -> Mesh {
             prop(&mut m, sign, (x, z), hash(cell, 5));
         }
     }
+    if outdoors(level) {
+        crate::street::build(level, &mut m);
+    }
     for f in fittings(level) {
         let outdoors = level.sign(level.cell((f.at.x, f.at.z))) == b',';
         let glow = if f.failing { 0.8 } else { 2.2 };
         let tube = skin(Tex::Plain, theme.lamp).glow(glow);
         if outdoors {
-            rod(&mut m, Vec3::new(f.at.x + 1.3, 0.0, f.at.z), f.at + Vec3::X * 1.3, 0.07, 6, dark_metal());
+            rod(
+                &mut m,
+                Vec3::new(f.at.x + 1.3, 0.0, f.at.z),
+                f.at + Vec3::X * 1.3,
+                0.07,
+                6,
+                dark_metal(),
+            );
             rod(&mut m, f.at + Vec3::X * 1.3, f.at, 0.05, 6, dark_metal());
         }
-        block(&mut m, f.at + Vec3::Y * 0.07, Vec3::new(1.0, 0.06, 0.32), dark_metal());
+        block(
+            &mut m,
+            f.at + Vec3::Y * 0.07,
+            Vec3::new(1.0, 0.06, 0.32),
+            dark_metal(),
+        );
         block(&mut m, f.at, Vec3::new(0.9, 0.05, 0.2), tube);
     }
     // The way out, marked over the exit.
@@ -203,6 +236,14 @@ pub fn build(level: &Level, theme: &Theme) -> Mesh {
         );
     }
     m
+}
+
+/// Whether a level is nothing but street.
+fn outdoors(level: &Level) -> bool {
+    (0..level.rows).all(|r| {
+        (0..level.cols)
+            .all(|c| !level.open((c, r)) || matches!(level.sign((c, r)), b',' | b'P' | b'X'))
+    })
 }
 
 fn dark_metal() -> Skin {
@@ -223,9 +264,26 @@ fn prop(m: &mut Mesh, sign: u8, (x, z): Point, seed: u32) {
                 rod(m, at(dx, 0.0, dz), at(dx, y, dz), 0.028, 5, metal);
             }
             block(m, at(0.0, y, 0.0), Vec3::new(0.95, 0.07, 2.05), metal);
-            block(m, at(0.0, y + 0.12, 0.0), Vec3::new(0.88, 0.17, 1.95), sheet);
-            block(m, at(0.0, y + 0.25, -0.75), Vec3::new(0.6, 0.11, 0.36), sheet);
-            rod(m, at(-0.45, y + 0.4, -1.02), at(0.45, y + 0.4, -1.02), 0.025, 5, metal);
+            block(
+                m,
+                at(0.0, y + 0.12, 0.0),
+                Vec3::new(0.88, 0.17, 1.95),
+                sheet,
+            );
+            block(
+                m,
+                at(0.0, y + 0.25, -0.75),
+                Vec3::new(0.6, 0.11, 0.36),
+                sheet,
+            );
+            rod(
+                m,
+                at(-0.45, y + 0.4, -1.02),
+                at(0.45, y + 0.4, -1.02),
+                0.025,
+                5,
+                metal,
+            );
             if seed.is_multiple_of(3) {
                 // Someone under the sheet.
                 m.loft(
@@ -249,10 +307,30 @@ fn prop(m: &mut Mesh, sign: u8, (x, z): Point, seed: u32) {
         // Desks.
         b'k' => {
             block(m, at(0.0, 0.8, 0.0), Vec3::new(1.9, 0.08, 0.9), wood);
-            block(m, at(-0.7, 0.4, 0.0), Vec3::new(0.45, 0.78, 0.82), wood.shade(0.8));
-            block(m, at(0.9, 0.4, 0.0), Vec3::new(0.08, 0.78, 0.82), wood.shade(0.8));
-            block(m, at(0.15, 0.86, -0.15), Vec3::new(0.3, 0.02, 0.4), skin(Tex::Paper, [0.8; 3]));
-            block(m, at(0.6, 1.05, -0.1), Vec3::new(0.45, 0.34, 0.06), dark_metal());
+            block(
+                m,
+                at(-0.7, 0.4, 0.0),
+                Vec3::new(0.45, 0.78, 0.82),
+                wood.shade(0.8),
+            );
+            block(
+                m,
+                at(0.9, 0.4, 0.0),
+                Vec3::new(0.08, 0.78, 0.82),
+                wood.shade(0.8),
+            );
+            block(
+                m,
+                at(0.15, 0.86, -0.15),
+                Vec3::new(0.3, 0.02, 0.4),
+                skin(Tex::Paper, [0.8; 3]),
+            );
+            block(
+                m,
+                at(0.6, 1.05, -0.1),
+                Vec3::new(0.45, 0.34, 0.06),
+                dark_metal(),
+            );
         }
         // Shelves.
         b's' => {
@@ -266,7 +344,12 @@ fn prop(m: &mut Mesh, sign: u8, (x, z): Point, seed: u32) {
                     if !h.is_multiple_of(3) && i < 3 {
                         let size = 0.12 + (h % 5) as f32 * 0.04;
                         let box_at = at(-0.85 + k as f32 * 0.34, y + 0.02 + size / 2.0, 0.0);
-                        block(m, box_at, Vec3::new(size, size, 0.3), wood.shade(0.6 + (h % 4) as f32 * 0.2));
+                        block(
+                            m,
+                            box_at,
+                            Vec3::new(size, size, 0.3),
+                            wood.shade(0.6 + (h % 4) as f32 * 0.2),
+                        );
                     }
                 }
             }
@@ -277,9 +360,19 @@ fn prop(m: &mut Mesh, sign: u8, (x, z): Point, seed: u32) {
                 let dx = -0.81 + k as f32 * 0.54;
                 let paint = skin(Tex::Metal, [0.34, 0.45, 0.42]).gloss(0.4);
                 block(m, at(dx, 1.0, 0.0), Vec3::new(0.51, 2.0, 0.65), paint);
-                block(m, at(dx + 0.16, 1.1, 0.34), Vec3::new(0.04, 0.12, 0.03), dark_metal());
+                block(
+                    m,
+                    at(dx + 0.16, 1.1, 0.34),
+                    Vec3::new(0.04, 0.12, 0.03),
+                    dark_metal(),
+                );
                 for j in 0..3 {
-                    block(m, at(dx, 1.7 - j as f32 * 0.07, 0.33), Vec3::new(0.3, 0.02, 0.02), dark_metal());
+                    block(
+                        m,
+                        at(dx, 1.7 - j as f32 * 0.07, 0.33),
+                        Vec3::new(0.3, 0.02, 0.02),
+                        dark_metal(),
+                    );
                 }
             }
         }
@@ -304,44 +397,92 @@ fn prop(m: &mut Mesh, sign: u8, (x, z): Point, seed: u32) {
             for k in 0..6 {
                 let a = k as f32 * std::f32::consts::TAU / 6.0;
                 let (s, c) = a.sin_cos();
-                rod(m, at(s * 0.6, 0.5, c * 0.6), at(s * 0.6, 2.3, c * 0.6), 0.025, 4, metal);
+                rod(
+                    m,
+                    at(s * 0.6, 0.5, c * 0.6),
+                    at(s * 0.6, 2.3, c * 0.6),
+                    0.025,
+                    4,
+                    metal,
+                );
             }
             m.lump(
                 10,
                 8,
                 skin(Tex::Graft, [0.8, 0.9, 0.7]).gloss(1.0).glow(0.25),
                 |d| {
-                    let p = Vec3::new(x, 1.4, z) + d * Vec3::new(0.3, 0.7, 0.3) * (1.0 + 0.2 * (d.y * 9.0).sin());
+                    let p = Vec3::new(x, 1.4, z)
+                        + d * Vec3::new(0.3, 0.7, 0.3) * (1.0 + 0.2 * (d.y * 9.0).sin());
                     (p, Vec3::ONE, 1.0)
                 },
             );
         }
         b'L' => {
             let stone = skin(Tex::Plaster, [0.8, 0.77, 0.68]);
-            block(m, at(0.0, WALL_H / 2.0, 0.0), Vec3::new(0.6, WALL_H, 0.6), stone);
-            block(m, at(0.0, 0.15, 0.0), Vec3::new(0.84, 0.3, 0.84), stone.shade(0.6));
-            block(m, at(0.0, WALL_H - 0.1, 0.0), Vec3::new(0.84, 0.2, 0.84), stone.shade(0.7));
+            block(
+                m,
+                at(0.0, WALL_H / 2.0, 0.0),
+                Vec3::new(0.6, WALL_H, 0.6),
+                stone,
+            );
+            block(
+                m,
+                at(0.0, 0.15, 0.0),
+                Vec3::new(0.84, 0.3, 0.84),
+                stone.shade(0.6),
+            );
+            block(
+                m,
+                at(0.0, WALL_H - 0.1, 0.0),
+                Vec3::new(0.84, 0.2, 0.84),
+                stone.shade(0.7),
+            );
         }
         // The item box.
         b'&' => {
             let paint = skin(Tex::Metal, [0.30, 0.36, 0.24]).gloss(0.35);
             block(m, at(0.0, 0.35, 0.0), Vec3::new(1.3, 0.62, 0.72), paint);
-            block(m, at(0.0, 0.72, 0.0), Vec3::new(1.36, 0.12, 0.78), paint.shade(1.2));
+            block(
+                m,
+                at(0.0, 0.72, 0.0),
+                Vec3::new(1.36, 0.12, 0.78),
+                paint.shade(1.2),
+            );
             for dx in [-0.45, 0.45] {
-                block(m, at(dx, 0.58, 0.38), Vec3::new(0.09, 0.16, 0.04), dark_metal());
+                block(
+                    m,
+                    at(dx, 0.58, 0.38),
+                    Vec3::new(0.09, 0.16, 0.04),
+                    dark_metal(),
+                );
             }
         }
         // The recorder where progress is kept.
         b'$' => {
             block(m, at(0.0, 0.72, 0.0), Vec3::new(1.1, 0.07, 0.6), wood);
             for dx in [-0.48, 0.48] {
-                block(m, at(dx, 0.36, 0.0), Vec3::new(0.07, 0.7, 0.55), wood.shade(0.7));
+                block(
+                    m,
+                    at(dx, 0.36, 0.0),
+                    Vec3::new(0.07, 0.7, 0.55),
+                    wood.shade(0.7),
+                );
             }
-            block(m, at(0.0, 0.89, 0.0), Vec3::new(0.55, 0.26, 0.34), dark_metal());
+            block(
+                m,
+                at(0.0, 0.89, 0.0),
+                Vec3::new(0.55, 0.26, 0.34),
+                dark_metal(),
+            );
             for dx in [-0.13, 0.13] {
                 rod(m, at(dx, 1.02, 0.0), at(dx, 1.05, 0.0), 0.09, 10, metal);
             }
-            block(m, at(0.2, 0.86, 0.18), Vec3::new(0.05, 0.05, 0.02), skin(Tex::Plain, [1.0, 0.25, 0.1]).glow(2.5));
+            block(
+                m,
+                at(0.2, 0.86, 0.18),
+                Vec3::new(0.05, 0.05, 0.02),
+                skin(Tex::Plain, [1.0, 0.25, 0.1]).glow(2.5),
+            );
         }
         // Growths.
         b'f' => {
@@ -358,7 +499,18 @@ fn prop(m: &mut Mesh, sign: u8, (x, z): Point, seed: u32) {
                     let bumps = 1.0 + 0.25 * (d.x * 7.0 + d.y * 5.0).sin() * (d.z * 6.0).cos();
                     (centre + d * r * bumps, Vec3::ONE, 0.9)
                 });
-                rod(m, centre, at((h % 5) as f32 * 0.3 - 0.6, WALL_H, (h % 7) as f32 * 0.2 - 0.6), 0.05, 5, flesh);
+                rod(
+                    m,
+                    centre,
+                    at(
+                        (h % 5) as f32 * 0.3 - 0.6,
+                        WALL_H,
+                        (h % 7) as f32 * 0.2 - 0.6,
+                    ),
+                    0.05,
+                    5,
+                    flesh,
+                );
             }
         }
         // A body that will stay down.
@@ -366,11 +518,17 @@ fn prop(m: &mut Mesh, sign: u8, (x, z): Point, seed: u32) {
             let pose_yaw = (seed % 8) as f32 * 0.8;
             let mut look = crate::body::Look::human([0.35, 0.3, 0.28], [0.15, 0.15, 0.2]);
             look.skin.tint *= 0.7;
-            let mut pose = crate::body::Pose::new(at(0.0, 0.0, 0.0), pose_yaw, crate::body::Stance::Lie);
+            let mut pose =
+                crate::body::Pose::new(at(0.0, 0.0, 0.0), pose_yaw, crate::body::Stance::Lie);
             pose.arm_gone[0] = seed.is_multiple_of(2);
             pose.head_gone = seed.is_multiple_of(5);
             crate::body::draw(&crate::body::skeleton(&look, &pose), m);
-            m.decal(at(-0.8, 0.01, 0.8), Vec3::X * 1.6, Vec3::NEG_Z * 1.6, skin(Tex::Blood, [0.6; 3]).gloss(0.9));
+            m.decal(
+                at(-0.8, 0.01, 0.8),
+                Vec3::X * 1.6,
+                Vec3::NEG_Z * 1.6,
+                skin(Tex::Blood, [0.6; 3]).gloss(0.9),
+            );
         }
         _ => {}
     }
@@ -391,7 +549,8 @@ fn door(d: &Door, frame: Skin, out: &mut Mesh) {
     let through = if d.east_west { Vec3::X } else { Vec3::Z };
     let centre = Vec3::new(x, 0.0, z);
     let width = 1.7;
-    let sized = |along: f32, y: f32, deep: f32| side.abs() * along + Vec3::Y * y + through.abs() * deep;
+    let sized =
+        |along: f32, y: f32, deep: f32| side.abs() * along + Vec3::Y * y + through.abs() * deep;
     let jamb = (CELL - width) / 2.0;
     for k in [-1.0, 1.0] {
         block(
@@ -401,7 +560,12 @@ fn door(d: &Door, frame: Skin, out: &mut Mesh) {
             frame,
         );
     }
-    block(out, centre + Vec3::Y * (WALL_H - 0.4), sized(width, 0.8, 0.34), frame);
+    block(
+        out,
+        centre + Vec3::Y * (WALL_H - 0.4),
+        sized(width, 0.8, 0.34),
+        frame,
+    );
     let paint = match d.lock {
         Some(0) => skin(Tex::Metal, [0.55, 0.16, 0.12]),
         Some(1) => skin(Tex::Metal, [0.14, 0.24, 0.55]),
@@ -447,14 +611,33 @@ pub fn item(it: Item, out: &mut Mesh, place: Mat4) {
                 Item::MagnumAmmo => [0.3, 0.35, 0.6],
                 _ => [0.5, 0.45, 0.35],
             };
-            block(&mut m, Vec3::new(0.0, 0.05, 0.0), Vec3::new(0.2, 0.1, 0.13), card(colour));
+            block(
+                &mut m,
+                Vec3::new(0.0, 0.05, 0.0),
+                Vec3::new(0.2, 0.1, 0.13),
+                card(colour),
+            );
             for k in 0..3 {
                 let x = -0.06 + k as f32 * 0.06;
-                rod(&mut m, Vec3::new(x, 0.1, 0.0), Vec3::new(x, 0.15, 0.0), 0.018, 6, skin(Tex::Metal, [0.9, 0.7, 0.3]).gloss(0.9));
+                rod(
+                    &mut m,
+                    Vec3::new(x, 0.1, 0.0),
+                    Vec3::new(x, 0.15, 0.0),
+                    0.018,
+                    6,
+                    skin(Tex::Metal, [0.9, 0.7, 0.3]).gloss(0.9),
+                );
             }
         }
         Item::Herb | Item::DoubleHerb => {
-            rod(&mut m, Vec3::ZERO, Vec3::new(0.0, 0.08, 0.0), 0.08, 9, skin(Tex::Wood, [0.6, 0.3, 0.2]));
+            rod(
+                &mut m,
+                Vec3::ZERO,
+                Vec3::new(0.0, 0.08, 0.0),
+                0.08,
+                9,
+                skin(Tex::Wood, [0.6, 0.3, 0.2]),
+            );
             let n = if it == Item::Herb { 5 } else { 9 };
             for k in 0..n {
                 let a = k as f32 * 2.4;
@@ -476,38 +659,135 @@ pub fn item(it: Item, out: &mut Mesh, place: Mat4) {
                 Item::Bottle => skin(Tex::Plain, [0.15, 0.35, 0.25]).gloss(1.0),
                 _ => skin(Tex::Metal, [0.65, 0.15, 0.1]).gloss(0.6),
             };
-            rod(&mut m, Vec3::ZERO, Vec3::new(0.0, 0.18, 0.0), 0.065, 10, body);
-            rod(&mut m, Vec3::new(0.0, 0.18, 0.0), Vec3::new(0.0, 0.25, 0.0), 0.022, 8, metal);
+            rod(
+                &mut m,
+                Vec3::ZERO,
+                Vec3::new(0.0, 0.18, 0.0),
+                0.065,
+                10,
+                body,
+            );
+            rod(
+                &mut m,
+                Vec3::new(0.0, 0.18, 0.0),
+                Vec3::new(0.0, 0.25, 0.0),
+                0.022,
+                8,
+                metal,
+            );
         }
         Item::FirstAid => {
-            block(&mut m, Vec3::new(0.0, 0.09, 0.0), Vec3::new(0.3, 0.18, 0.22), card([0.8, 0.82, 0.8]));
-            block(&mut m, Vec3::new(0.0, 0.09, 0.115), Vec3::new(0.11, 0.035, 0.008), card([0.8, 0.05, 0.05]));
-            block(&mut m, Vec3::new(0.0, 0.09, 0.115), Vec3::new(0.035, 0.11, 0.008), card([0.8, 0.05, 0.05]));
+            block(
+                &mut m,
+                Vec3::new(0.0, 0.09, 0.0),
+                Vec3::new(0.3, 0.18, 0.22),
+                card([0.8, 0.82, 0.8]),
+            );
+            block(
+                &mut m,
+                Vec3::new(0.0, 0.09, 0.115),
+                Vec3::new(0.11, 0.035, 0.008),
+                card([0.8, 0.05, 0.05]),
+            );
+            block(
+                &mut m,
+                Vec3::new(0.0, 0.09, 0.115),
+                Vec3::new(0.035, 0.11, 0.008),
+                card([0.8, 0.05, 0.05]),
+            );
         }
         Item::Powder | Item::StrongPowder => {
-            let colour = if it == Item::Powder { [0.4, 0.38, 0.3] } else { [0.5, 0.2, 0.15] };
-            rod(&mut m, Vec3::ZERO, Vec3::new(0.0, 0.14, 0.0), 0.07, 10, skin(Tex::Metal, colour));
-            rod(&mut m, Vec3::new(0.0, 0.14, 0.0), Vec3::new(0.0, 0.16, 0.0), 0.075, 10, metal);
+            let colour = if it == Item::Powder {
+                [0.4, 0.38, 0.3]
+            } else {
+                [0.5, 0.2, 0.15]
+            };
+            rod(
+                &mut m,
+                Vec3::ZERO,
+                Vec3::new(0.0, 0.14, 0.0),
+                0.07,
+                10,
+                skin(Tex::Metal, colour),
+            );
+            rod(
+                &mut m,
+                Vec3::new(0.0, 0.14, 0.0),
+                Vec3::new(0.0, 0.16, 0.0),
+                0.075,
+                10,
+                metal,
+            );
         }
         Item::Firebomb => {
-            rod(&mut m, Vec3::ZERO, Vec3::new(0.0, 0.17, 0.0), 0.055, 9, skin(Tex::Plain, [0.5, 0.3, 0.08]).gloss(1.0));
-            rod(&mut m, Vec3::new(0.0, 0.17, 0.0), Vec3::new(0.03, 0.28, 0.0), 0.014, 5, skin(Tex::Gown, [0.8, 0.7, 0.5]));
+            rod(
+                &mut m,
+                Vec3::ZERO,
+                Vec3::new(0.0, 0.17, 0.0),
+                0.055,
+                9,
+                skin(Tex::Plain, [0.5, 0.3, 0.08]).gloss(1.0),
+            );
+            rod(
+                &mut m,
+                Vec3::new(0.0, 0.17, 0.0),
+                Vec3::new(0.03, 0.28, 0.0),
+                0.014,
+                5,
+                skin(Tex::Gown, [0.8, 0.7, 0.5]),
+            );
         }
         Item::Flash => {
-            rod(&mut m, Vec3::ZERO, Vec3::new(0.0, 0.15, 0.0), 0.045, 9, skin(Tex::Metal, [0.35, 0.4, 0.45]).gloss(0.6));
-            rod(&mut m, Vec3::new(0.0, 0.15, 0.0), Vec3::new(0.0, 0.19, 0.0), 0.02, 6, metal);
+            rod(
+                &mut m,
+                Vec3::ZERO,
+                Vec3::new(0.0, 0.15, 0.0),
+                0.045,
+                9,
+                skin(Tex::Metal, [0.35, 0.4, 0.45]).gloss(0.6),
+            );
+            rod(
+                &mut m,
+                Vec3::new(0.0, 0.15, 0.0),
+                Vec3::new(0.0, 0.19, 0.0),
+                0.02,
+                6,
+                metal,
+            );
         }
         Item::Parts => {
             for k in 0..5 {
                 let a = k as f32 * 1.3;
-                block(&mut m, Vec3::new(a.cos() * 0.08, 0.02, a.sin() * 0.08), Vec3::new(0.09, 0.035, 0.035), metal);
+                block(
+                    &mut m,
+                    Vec3::new(a.cos() * 0.08, 0.02, a.sin() * 0.08),
+                    Vec3::new(0.09, 0.035, 0.035),
+                    metal,
+                );
             }
-            rod(&mut m, Vec3::ZERO, Vec3::new(0.0, 0.07, 0.0), 0.04, 6, metal);
+            rod(
+                &mut m,
+                Vec3::ZERO,
+                Vec3::new(0.0, 0.07, 0.0),
+                0.04,
+                6,
+                metal,
+            );
         }
         Item::Pouch => {
             let canvas = skin(Tex::Cloth, [0.35, 0.3, 0.2]).span(0.3);
-            block(&mut m, Vec3::new(0.0, 0.1, 0.0), Vec3::new(0.3, 0.2, 0.13), canvas);
-            block(&mut m, Vec3::new(0.0, 0.19, 0.02), Vec3::new(0.31, 0.04, 0.16), canvas.shade(0.7));
+            block(
+                &mut m,
+                Vec3::new(0.0, 0.1, 0.0),
+                Vec3::new(0.3, 0.2, 0.13),
+                canvas,
+            );
+            block(
+                &mut m,
+                Vec3::new(0.0, 0.19, 0.02),
+                Vec3::new(0.31, 0.04, 0.16),
+                canvas.shade(0.7),
+            );
         }
     }
     out.add(&m, place);
@@ -542,10 +822,46 @@ pub fn gun(weapon: Weapon, m: &mut Mesh) {
         }
         Weapon::Pistol => {
             grip(m, black);
-            block(m, v(0.0, 0.045, -0.055), v(0.038, 0.045, 0.21), steel);
-            block(m, v(0.0, 0.015, -0.05), v(0.03, 0.03, 0.17), black);
-            block(m, v(0.0, 0.075, -0.15), v(0.008, 0.014, 0.012), black);
-            block(m, v(0.0, 0.075, 0.04), v(0.026, 0.014, 0.012), black);
+            let gunmetal = steel.shade(0.55);
+            // Slide, its top rib and the bright muzzle.
+            block(m, v(0.0, 0.047, -0.055), v(0.038, 0.040, 0.21), gunmetal);
+            block(m, v(0.0, 0.069, -0.055), v(0.024, 0.006, 0.21), gunmetal);
+            rod(
+                m,
+                v(0.0, 0.047, -0.158),
+                v(0.0, 0.047, -0.168),
+                0.011,
+                10,
+                steel,
+            );
+            rod(
+                m,
+                v(0.0, 0.047, -0.166),
+                v(0.0, 0.047, -0.170),
+                0.006,
+                8,
+                black,
+            );
+            for k in 0..5 {
+                let z = 0.018 + k as f32 * 0.007;
+                block(m, v(0.0, 0.047, z), v(0.041, 0.030, 0.0025), black);
+            }
+            // Ejection port, frame and hammer.
+            block(m, v(0.0195, 0.055, -0.045), v(0.002, 0.018, 0.045), black);
+            block(m, v(0.0, 0.017, -0.055), v(0.032, 0.022, 0.19), black);
+            block(m, v(0.0, 0.052, 0.056), v(0.012, 0.022, 0.014), gunmetal);
+            // Trigger and its guard.
+            block(m, v(0.0, -0.022, -0.055), v(0.012, 0.006, 0.062), black);
+            block(m, v(0.0, -0.004, -0.085), v(0.012, 0.040, 0.006), black);
+            block(m, v(0.0, -0.002, -0.042), v(0.006, 0.028, 0.006), steel);
+            // Sights, with a dab of paint on each to line up in the dark.
+            let dot = skin(Tex::Plain, [0.5, 1.0, 0.6]).glow(1.2);
+            block(m, v(0.0, 0.078, -0.15), v(0.006, 0.012, 0.010), black);
+            block(m, v(0.0, 0.081, -0.144), v(0.003, 0.003, 0.002), dot);
+            for x in [-0.009, 0.009] {
+                block(m, v(x, 0.078, 0.042), v(0.008, 0.012, 0.008), black);
+                block(m, v(x, 0.081, 0.047), v(0.003, 0.003, 0.002), dot);
+            }
         }
         Weapon::Magnum => {
             grip(m, wood);
@@ -558,7 +874,14 @@ pub fn gun(weapon: Weapon, m: &mut Mesh) {
             grip(m, wood);
             block(m, v(0.0, 0.03, -0.09), v(0.045, 0.07, 0.2), steel);
             rod(m, v(0.0, 0.05, -0.18), v(0.0, 0.05, -0.62), 0.018, 8, steel);
-            rod(m, v(0.0, 0.018, -0.18), v(0.0, 0.018, -0.55), 0.015, 8, steel);
+            rod(
+                m,
+                v(0.0, 0.018, -0.18),
+                v(0.0, 0.018, -0.55),
+                0.015,
+                8,
+                steel,
+            );
             rod(m, v(0.0, 0.018, -0.27), v(0.0, 0.018, -0.42), 0.03, 8, wood);
             m.block(
                 v(0.04, 0.085, 0.26),
@@ -570,24 +893,77 @@ pub fn gun(weapon: Weapon, m: &mut Mesh) {
             grip(m, black);
             rod(m, v(0.0, 0.04, 0.08), v(0.0, 0.04, -0.3), 0.03, 8, steel);
             rod(m, v(0.0, 0.04, -0.3), v(0.0, 0.04, -0.42), 0.042, 8, black);
-            rod(m, v(0.0, -0.04, -0.08), v(0.0, -0.04, -0.24), 0.05, 10, skin(Tex::Metal, [0.6, 0.15, 0.1]));
-            block(m, v(0.0, 0.08, -0.42), v(0.012, 0.012, 0.012), skin(Tex::Plain, [0.3, 0.6, 1.0]).glow(3.0));
+            rod(
+                m,
+                v(0.0, -0.04, -0.08),
+                v(0.0, -0.04, -0.24),
+                0.05,
+                10,
+                skin(Tex::Metal, [0.6, 0.15, 0.1]),
+            );
+            block(
+                m,
+                v(0.0, 0.08, -0.42),
+                v(0.012, 0.012, 0.012),
+                skin(Tex::Plain, [0.3, 0.6, 1.0]).glow(3.0),
+            );
         }
     }
 }
 
-/// A forearm and fist reaching from `elbow` to `wrist`.
+/// A forearm and a hand closed round something just past `wrist`.
 pub fn hand(out: &mut Mesh, elbow: Vec3, wrist: Vec3, bloody: bool) {
     let sleeve = skin(Tex::Cloth, [0.20, 0.34, 0.26]).span(0.25);
-    let flesh = skin(if bloody { Tex::Hand } else { Tex::Flesh }, [0.9, 0.72, 0.62]).span(0.2).gloss(0.25);
-    let mid = elbow.lerp(wrist, 0.6);
-    rod(out, elbow, mid, 0.048, 8, sleeve);
-    rod(out, mid, wrist, 0.028, 8, flesh);
+    let flesh = skin(
+        if bloody { Tex::Hand } else { Tex::Flesh },
+        [0.82, 0.62, 0.52],
+    )
+    .span(0.2)
+    .gloss(0.2);
     let along = (wrist - elbow).normalize_or(Vec3::NEG_Z);
-    rod(out, wrist, wrist + along * 0.06, 0.032, 6, flesh);
+    let mid = elbow.lerp(wrist, 0.62);
+    rod(out, elbow, mid, 0.048, 9, sleeve);
+    rod(
+        out,
+        mid - along * 0.02,
+        mid + along * 0.012,
+        0.052,
+        9,
+        sleeve.shade(0.7),
+    );
+    rod(out, mid, wrist, 0.027, 8, flesh);
+    // A right arm curls its fingers to the left, a left arm to the right.
+    let curl = if elbow.x > wrist.x { -1.0 } else { 1.0 };
+    let side = along.cross(Vec3::Y).normalize_or(Vec3::X);
+    let side = if side.x * curl < 0.0 { -side } else { side };
+    let up = side.cross(along).normalize_or(Vec3::Y);
+    let up = if up.y < 0.0 { -up } else { up };
+    let knuckles = wrist + along * 0.055;
+    rod(out, wrist, knuckles, 0.031, 8, flesh);
     for k in 0..4 {
-        let off = Vec3::new(0.0, 0.022 - k as f32 * 0.017, 0.0);
-        let a = wrist + along * 0.055 + off;
-        rod(out, a, a + along * 0.035 + Vec3::X * 0.012, 0.009, 5, flesh);
+        let base = knuckles + up * (0.024 - k as f32 * 0.017) - side * 0.012;
+        let bend = base + along * 0.030;
+        let tip = bend + side * 0.036 - along * 0.004;
+        rod(out, base, bend, 0.0092, 6, flesh);
+        rod(out, bend, tip, 0.0086, 6, flesh);
+        rod(
+            out,
+            tip,
+            tip + side * 0.008 - along * 0.012,
+            0.0078,
+            6,
+            flesh.shade(0.9),
+        );
     }
+    let root = wrist + along * 0.018 + up * 0.022;
+    let joint = root + along * 0.032 + up * 0.012 + side * 0.012;
+    rod(out, root, joint, 0.0125, 6, flesh);
+    rod(
+        out,
+        joint,
+        joint + along * 0.028 + side * 0.004,
+        0.010,
+        6,
+        flesh,
+    );
 }

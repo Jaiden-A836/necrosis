@@ -152,7 +152,8 @@ impl App {
 
     /// Whether the window should hold the mouse for looking around.
     pub fn wants_capture(&self) -> bool {
-        self.screen == Screen::Playing && self.game.scene.as_ref().is_none_or(|s| s.choice.is_none())
+        self.screen == Screen::Playing
+            && self.game.scene.as_ref().is_none_or(|s| s.choice.is_none())
     }
 
     pub fn fullscreen(&self) -> bool {
@@ -173,7 +174,11 @@ impl App {
         self.stored_side = false;
         match screen {
             Screen::Menu | Screen::Difficulty => self.audio.set_mode(Mode::Menu),
-            Screen::Playing => self.audio.set_mode(if self.game.prologue { Mode::Woods } else { Mode::Game }),
+            Screen::Playing => self.audio.set_mode(if self.game.prologue {
+                Mode::Woods
+            } else {
+                Mode::Game
+            }),
             Screen::Death => self.audio.set_mode(Mode::Death),
             Screen::Ending => self.audio.set_mode(Mode::Ending),
             Screen::Card => self.audio.set_mode(Mode::Silent),
@@ -185,7 +190,11 @@ impl App {
         self.game = game;
         self.run_active = true;
         self.goal_time = 7.0;
-        let place = if self.game.prologue { 0 } else { self.game.chapter };
+        let place = if self.game.prologue {
+            0
+        } else {
+            self.game.chapter
+        };
         self.audio.set_level(place, 1);
     }
 
@@ -194,10 +203,16 @@ impl App {
             self.show(Screen::Playing);
             return;
         }
-        let Some(c) = self.store.data.checkpoint.clone() else { return };
+        let Some(c) = self.store.data.checkpoint.clone() else {
+            return;
+        };
         let fresh_chapter = c.pos == (0.0, 0.0);
         self.start(Game::load(&c));
-        self.show(if fresh_chapter { Screen::Card } else { Screen::Playing });
+        self.show(if fresh_chapter {
+            Screen::Card
+        } else {
+            Screen::Playing
+        });
     }
 
     /// Back to the last save, or the start of the chapter.
@@ -278,14 +293,32 @@ impl App {
                     (Track, format!("MUSIC: {}", TRACKS[s.track])),
                     (
                         Sensitivity,
-                        format!("MOUSE SPEED: {}%", (s.sensitivity / SENS_DEFAULT * 100.0).round()),
+                        format!(
+                            "MOUSE SPEED: {}%",
+                            (s.sensitivity / SENS_DEFAULT * 100.0).round()
+                        ),
                     ),
                     (Fov, format!("FIELD OF VIEW: {}", s.fov)),
-                    (Retro, format!("RETRO FILTER: {}", crate::save::RETRO_OPTIONS[s.retro].1)),
-                    (Brightness, format!("BRIGHTNESS: {}%", (s.brightness * 100.0).round())),
+                    (
+                        Retro,
+                        format!("RETRO FILTER: {}", crate::save::RETRO_OPTIONS[s.retro].1),
+                    ),
+                    (
+                        Brightness,
+                        format!("BRIGHTNESS: {}%", (s.brightness * 100.0).round()),
+                    ),
                     (HeadBob, format!("HEAD MOVEMENT: {}", on(s.head_bob))),
-                    (Gore, format!("GORE: {}", if s.gore { "FULL" } else { "REDUCED" })),
-                    (Subtitles, format!("SUBTITLES: {}", if s.big_subtitles { "LARGE" } else { "NORMAL" })),
+                    (
+                        Gore,
+                        format!("GORE: {}", if s.gore { "FULL" } else { "REDUCED" }),
+                    ),
+                    (
+                        Subtitles,
+                        format!(
+                            "SUBTITLES: {}",
+                            if s.big_subtitles { "LARGE" } else { "NORMAL" }
+                        ),
+                    ),
                     (Fullscreen, format!("FULLSCREEN: {}", on(s.fullscreen))),
                     (Back, "BACK".into()),
                 ],
@@ -297,7 +330,9 @@ impl App {
                 h / 2 + 30,
                 260,
             ),
-            Screen::Ending if self.elapsed >= 4.0 => centred(vec![(MainMenu, "MAIN MENU".into())], h - 80, 260),
+            Screen::Ending if self.elapsed >= 4.0 => {
+                centred(vec![(MainMenu, "MAIN MENU".into())], h - 80, 260)
+            }
             _ => Vec::new(),
         }
     }
@@ -405,7 +440,8 @@ impl App {
     fn commands(&mut self, input: &Input) -> Commands {
         let hit = |k: Key| input.pressed.contains(&k);
         let down = |k: Key| input.down.contains(&k);
-        let axis = |pos: Key, neg: Key| f32::from(u8::from(down(pos))) - f32::from(u8::from(down(neg)));
+        let axis =
+            |pos: Key, neg: Key| f32::from(u8::from(down(pos))) - f32::from(u8::from(down(neg)));
         let s = &self.store.data.settings;
         let slow = if self.game.player.aiming { 0.6 } else { 1.0 };
         let turn = (
@@ -536,7 +572,12 @@ impl App {
         let slot = if self.stored_side {
             self.game.inventory.stored.get(self.cursor).copied()
         } else {
-            self.game.inventory.slots.get(self.cursor).copied().flatten()
+            self.game
+                .inventory
+                .slots
+                .get(self.cursor)
+                .copied()
+                .flatten()
         };
         slot.map(|s| (s.item, s.count))
     }
@@ -582,7 +623,10 @@ impl App {
         let before = self.cursor;
         let row = if self.stored_side { 1 } else { CASE_COLUMNS };
         if hit(Key::Right) || hit(Key::D) {
-            if boxed && !self.stored_side && (self.cursor % CASE_COLUMNS == CASE_COLUMNS - 1 || self.cursor + 1 >= n) {
+            if boxed
+                && !self.stored_side
+                && (self.cursor % CASE_COLUMNS == CASE_COLUMNS - 1 || self.cursor + 1 >= n)
+            {
                 self.stored_side = !self.game.inventory.stored.is_empty();
                 self.cursor = 0;
             } else if !self.stored_side {
@@ -606,7 +650,9 @@ impl App {
         let mut chosen = hit(Key::Enter) || hit(Key::E) || hit(Key::Space);
         if let Some((x, y)) = input.mouse {
             let slot = self.slot_rects().iter().position(|r| r.contains(x, y));
-            let stored = boxed.then(|| self.stored_rects().iter().position(|r| r.contains(x, y))).flatten();
+            let stored = boxed
+                .then(|| self.stored_rects().iter().position(|r| r.contains(x, y)))
+                .flatten();
             if let Some(i) = slot.filter(|_| input.mouse != self.last_mouse || input.left) {
                 (self.cursor, self.stored_side) = (i, false);
             }
@@ -628,7 +674,8 @@ impl App {
         }
         if let Some(first) = self.combining.take() {
             let done = self.game.inventory.combine(first, self.cursor);
-            self.audio.play(if done { Sfx::Pickup } else { Sfx::Empty }, 0.7);
+            self.audio
+                .play(if done { Sfx::Pickup } else { Sfx::Empty }, 0.7);
         } else if boxed {
             if self.stored_side {
                 self.game.inventory.withdraw(self.cursor);
@@ -641,7 +688,10 @@ impl App {
                 self.stored_side = !self.game.inventory.stored.is_empty();
             }
         } else if let Some((item, _)) = self.selected() {
-            if let Some(i) = crate::combat::WEAPONS.iter().position(|w| w.item() == Some(item)) {
+            if let Some(i) = crate::combat::WEAPONS
+                .iter()
+                .position(|w| w.item() == Some(item))
+            {
                 self.game.weapon = crate::combat::WEAPONS[i];
                 self.audio.play(Sfx::Reload, 0.6);
                 self.show(Screen::Playing);
@@ -662,8 +712,13 @@ impl App {
         }
         let away = input.focus_lost || input.background;
         match self.screen {
-            Screen::Menu | Screen::Difficulty | Screen::Settings | Screen::Death | Screen::Ending => {
-                if hit(Key::Escape) && matches!(self.screen, Screen::Settings | Screen::Difficulty) {
+            Screen::Menu
+            | Screen::Difficulty
+            | Screen::Settings
+            | Screen::Death
+            | Screen::Ending => {
+                if hit(Key::Escape) && matches!(self.screen, Screen::Settings | Screen::Difficulty)
+                {
                     self.activate(Action::Back, true);
                 } else {
                     self.menu_input(input);
@@ -697,7 +752,9 @@ impl App {
                 }
             }
             Screen::File => {
-                let close = [Key::Escape, Key::E, Key::Enter, Key::Space, Key::Tab].iter().any(|&k| hit(k));
+                let close = [Key::Escape, Key::E, Key::Enter, Key::Space, Key::Tab]
+                    .iter()
+                    .any(|&k| hit(k));
                 if close || input.left && self.elapsed > 0.2 {
                     self.show(Screen::Playing);
                 }
