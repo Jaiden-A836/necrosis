@@ -1,7 +1,9 @@
 //! Drives whole sessions through the app with scripted input.
 
 use liminal_backrooms::app::{Action, App, Input, Screen};
+use liminal_backrooms::campaign::CHAPTERS;
 use liminal_backrooms::gfx::{Canvas, Key};
+use liminal_backrooms::level::Item;
 use liminal_backrooms::save::Store;
 use liminal_backrooms::{HEIGHT, WIDTH};
 
@@ -64,6 +66,7 @@ fn start() -> App {
 #[test]
 fn walking_to_the_green_door_wins() {
     let mut app = start();
+    app.taken = vec![true; app.level.items.len()];
     let path = app.level.find_path(app.player.pos, app.level.exit);
     let mut waypoint = 0;
     for _ in 0..(120.0 / DT) as usize {
@@ -87,15 +90,15 @@ fn walking_to_the_green_door_wins() {
         }
     }
     assert_eq!(app.screen, Screen::Escaped);
-    assert!(app.store.data.best_escape_secs.is_some_and(|t| t > 5.0));
+    assert_eq!(app.store.data.chapter, 1);
+    assert!(app.store.data.campaign_secs > 5.0);
 }
 
 #[test]
 fn standing_in_front_of_it_loses_and_retry_restarts() {
     let mut app = start();
-    app.entity.pos = (app.player.pos.0 + 5.0, app.player.pos.1);
-    app.entity.yaw = -std::f32::consts::FRAC_PI_2;
-    idle(&mut app, 8.0);
+    app.entity.pos = (app.player.pos.0 + 1.2, app.player.pos.1);
+    idle(&mut app, 6.0);
     assert_eq!(app.screen, Screen::Death);
     press(&mut app, Key::R);
     idle(&mut app, 1.0);
@@ -196,6 +199,90 @@ fn the_story_waits_in_the_background() {
         );
     }
     assert_eq!(app.story.timer, timer);
+}
+
+/// Stands the player on each objective and uses it.
+fn collect_objectives(app: &mut App) {
+    let spots: Vec<_> = app
+        .level
+        .items
+        .iter()
+        .filter(|i| i.kind == Item::Objective)
+        .map(|i| i.pos)
+        .collect();
+    for pos in spots {
+        app.entity.reset(app.level.entity_spawn);
+        app.player.pos = pos;
+        let before = app.progress().0;
+        let yaw = app.player.yaw;
+        // Tapping takes a fuse; holding burns a sac.
+        press(app, Key::E);
+        for _ in 0..150 {
+            app.update(
+                DT,
+                &Input {
+                    down: vec![Key::E],
+                    ..Default::default()
+                },
+            );
+        }
+        assert_eq!(app.player.yaw, yaw, "using something must not turn you");
+        assert_eq!(
+            app.progress().0,
+            before + 1,
+            "{pos:?} {:?} {:?}",
+            app.screen,
+            app.player.pos
+        );
+    }
+}
+
+#[test]
+fn death_offers_a_way_back_to_the_menu_and_on_again() {
+    let mut app = start();
+    app.entity.pos = (app.player.pos.0 + 1.2, app.player.pos.1);
+    idle(&mut app, 6.0);
+    assert_eq!(app.screen, Screen::Death);
+    click(&mut app, Action::MainMenu);
+    idle(&mut app, 1.0);
+    assert_eq!(app.screen, Screen::Menu);
+    // CONTINUE starts the level again.
+    click(&mut app, Action::Resume);
+    idle(&mut app, 1.0);
+    assert_eq!(app.screen, Screen::Loading);
+}
+
+#[test]
+fn all_six_levels_lead_to_an_ending() {
+    let mut app = start();
+    for chapter in 0..CHAPTERS.len() {
+        assert_eq!(app.chapter, chapter);
+        collect_objectives(&mut app);
+        let (done, all) = app.progress();
+        assert_eq!(done, all, "level {chapter}");
+        app.entity.reset(app.level.entity_spawn);
+        app.player.pos = app.level.exit;
+        idle(&mut app, 0.1);
+        if chapter + 1 < CHAPTERS.len() {
+            assert_eq!(app.screen, Screen::Escaped);
+            click(&mut app, Action::NextLevel);
+            idle(&mut app, 3.5);
+            press(&mut app, Key::Space);
+            idle(&mut app, 1.5);
+            assert_eq!(app.screen, Screen::Playing);
+        }
+    }
+    assert_eq!(app.screen, Screen::Ending);
+    assert!(app.store.data.best_escape_secs.is_some());
+}
+
+#[test]
+fn the_door_stays_sealed_without_its_objectives() {
+    let mut app = start();
+    app.entity.reset(app.level.entity_spawn);
+    app.player.pos = app.level.exit;
+    idle(&mut app, 0.1);
+    assert_eq!(app.screen, Screen::Playing);
 }
 
 #[test]
