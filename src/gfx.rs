@@ -1,9 +1,53 @@
-//! CPU framebuffer with shapes and bitmap text, a minifb window loop and PNG export.
-//! Colors are 0x00RRGGBB. Needs: minifb, font8x8, png.
+//! CPU picture with shapes and bitmap text, drawn over the 3D view, and PNG export.
+//! Colors are 0x00RRGGBB. The top byte of a pixel is how see-through it is, so
+//! plain colors are solid and `CLEAR` shows the 3D view behind.
 #![allow(dead_code)]
 
 use font8x8::UnicodeFonts;
-pub use minifb::{Key, KeyRepeat, MouseButton, MouseMode};
+
+/// Keys the game listens to.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Key {
+    A,
+    C,
+    D,
+    E,
+    F,
+    G,
+    H,
+    V,
+    M,
+    Q,
+    R,
+    S,
+    W,
+    Key1,
+    Key2,
+    Key3,
+    Key4,
+    Key5,
+    F1,
+    F11,
+    Up,
+    Down,
+    Left,
+    Right,
+    Space,
+    Enter,
+    Escape,
+    Tab,
+    LeftShift,
+    RightShift,
+    LeftCtrl,
+    RightCtrl,
+    LeftAlt,
+    RightAlt,
+    LeftSuper,
+    RightSuper,
+}
+
+/// A pixel that shows whatever is behind the canvas.
+pub const CLEAR: u32 = 0xFF00_0000;
 
 pub struct Canvas {
     pub w: usize,
@@ -22,6 +66,21 @@ pub fn mix(a: u32, b: u32, t: f32) -> u32 {
         ((x + (y - x) * t) as u32) << s
     };
     f(16) | f(8) | f(0)
+}
+
+/// `c` at opacity `a` laid over a pixel that may itself be see-through.
+fn over(under: u32, c: u32, a: f32) -> u32 {
+    if under >> 24 == 0 {
+        return mix(under, c, a);
+    }
+    let a = a.clamp(0.0, 1.0);
+    let kept = (1.0 - (under >> 24) as f32 / 255.0) * (1.0 - a);
+    let solid = a + kept;
+    if solid <= 0.0 {
+        return CLEAR;
+    }
+    let see_through = ((1.0 - solid) * 255.0).round() as u32;
+    see_through << 24 | mix(under, c, a / solid)
 }
 
 impl Canvas {
@@ -47,7 +106,7 @@ impl Canvas {
     pub fn blend(&mut self, x: i32, y: i32, c: u32, a: f32) {
         if x >= 0 && y >= 0 && (x as usize) < self.w && (y as usize) < self.h {
             let p = &mut self.px[y as usize * self.w + x as usize];
-            *p = mix(*p, c, a);
+            *p = over(*p, c, a);
         }
     }
     pub fn rect(&mut self, x: i32, y: i32, w: i32, h: i32, c: u32) {
@@ -59,6 +118,10 @@ impl Canvas {
         let (rb, g) = ((c & 0xFF_00FF) * k, (c & 0x00_FF00) * k);
         self.rows(x, y, w, h, |line| {
             for p in line {
+                if *p >> 24 != 0 {
+                    *p = over(*p, c, a);
+                    continue;
+                }
                 let under = 256 - k;
                 *p = ((((*p & 0xFF_00FF) * under + rb) >> 8) & 0xFF_00FF)
                     | ((((*p & 0x00_FF00) * under + g) >> 8) & 0x00_FF00);
@@ -187,32 +250,18 @@ impl Canvas {
     }
 }
 
-/// Opens a 60 fps scalable window and calls `frame` until it returns false or the window closes.
-pub fn run(
-    title: &str,
-    canvas: &mut Canvas,
-    mut frame: impl FnMut(&minifb::Window, &mut Canvas, f32) -> bool,
-) -> Result<(), minifb::Error> {
-    let mut win = minifb::Window::new(
-        title,
-        canvas.w,
-        canvas.h,
-        minifb::WindowOptions {
-            resize: true,
-            scale_mode: minifb::ScaleMode::AspectRatioStretch,
-            ..Default::default()
-        },
-    )?;
-    win.set_target_fps(60);
-    let mut last = std::time::Instant::now();
-    while win.is_open() {
-        let dt = last.elapsed().as_secs_f32().min(0.05);
-        last = std::time::Instant::now();
-        if !frame(&win, canvas, dt) {
-            break;
-        }
-        win.update_with_buffer(&canvas.px, canvas.w, canvas.h)?;
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn drawing_on_a_clear_canvas_keeps_the_view_behind() {
+        let mut cv = Canvas::new(2, 1);
+        cv.clear(CLEAR);
+        cv.blend(0, 0, rgb(200, 100, 50), 0.5);
+        assert_eq!(cv.px[0] >> 24, 128);
+        assert_eq!(cv.px[0] & 0xFF_FFFF, rgb(200, 100, 50));
+        cv.rect_alpha(0, 0, 1, 1, rgb(0, 0, 0), 1.0);
+        assert_eq!(cv.px, [0, CLEAR]);
     }
-    Ok(())
 }
-// Mouse note: with AspectRatioStretch, use win.get_unscaled_mouse_pos and map by the letterbox.

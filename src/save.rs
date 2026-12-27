@@ -1,14 +1,13 @@
 //! Progress and settings, stored as JSON.
 
+use crate::inventory::Inventory;
+use crate::story::Flags;
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 
-pub const PALETTE_OPTIONS: [(usize, &str); 3] = [
-    (1, "PHOSPHOR GREEN"),
-    (2, "AMBER TERMINAL"),
-    (0, "TRUE COLOR"),
-];
 pub const FOV_OPTIONS: [f32; 4] = [55.0, 65.0, 75.0, 85.0];
+pub const RETRO_OPTIONS: [(f32, &str); 3] = [(1.0, "FULL"), (0.45, "LIGHT"), (0.0, "OFF")];
+pub const BRIGHTNESS_OPTIONS: [f32; 5] = [0.8, 0.9, 1.0, 1.2, 1.45];
 pub const SENS_DEFAULT: f32 = 0.0022;
 pub const SENS_MIN: f32 = 0.0008;
 pub const SENS_MAX: f32 = 0.0050;
@@ -22,8 +21,12 @@ pub struct Settings {
     pub track: usize,
     pub sensitivity: f32,
     pub fov: f32,
-    pub crt: bool,
-    pub palette: usize,
+    /// Index into `RETRO_OPTIONS`.
+    pub retro: usize,
+    pub brightness: f32,
+    pub head_bob: bool,
+    pub gore: bool,
+    pub big_subtitles: bool,
     pub fullscreen: bool,
 }
 
@@ -34,9 +37,12 @@ impl Default for Settings {
             muted: false,
             track: 1,
             sensitivity: SENS_DEFAULT,
-            fov: 55.0,
-            crt: true,
-            palette: 0,
+            fov: 65.0,
+            retro: 0,
+            brightness: 1.0,
+            head_bob: true,
+            gore: true,
+            big_subtitles: false,
             fullscreen: false,
         }
     }
@@ -57,7 +63,10 @@ impl Settings {
         if !FOV_OPTIONS.contains(&self.fov) {
             self.fov = d.fov;
         }
-        self.palette %= PALETTE_OPTIONS.len();
+        self.retro %= RETRO_OPTIONS.len();
+        if !BRIGHTNESS_OPTIONS.contains(&self.brightness) {
+            self.brightness = d.brightness;
+        }
         self.track %= TRACKS.len();
     }
 
@@ -86,9 +95,15 @@ impl Settings {
         self.fov = FOV_OPTIONS[(i + if up { 1 } else { n - 1 }) % n];
     }
 
-    pub fn step_palette(&mut self, up: bool) {
-        let n = PALETTE_OPTIONS.len();
-        self.palette = (self.palette + if up { 1 } else { n - 1 }) % n;
+    pub fn step_retro(&mut self, up: bool) {
+        let n = RETRO_OPTIONS.len();
+        self.retro = (self.retro + if up { 1 } else { n - 1 }) % n;
+    }
+
+    pub fn step_brightness(&mut self, up: bool) {
+        let n = BRIGHTNESS_OPTIONS.len();
+        let i = BRIGHTNESS_OPTIONS.iter().position(|&b| b == self.brightness).unwrap_or(2);
+        self.brightness = BRIGHTNESS_OPTIONS[(i + if up { 1 } else { n - 1 }) % n];
     }
 
     pub fn step_track(&mut self, up: bool) {
@@ -97,21 +112,46 @@ impl Settings {
     }
 }
 
+/// Where a run stands, taken at the start of a chapter and at each save point.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Checkpoint {
+    pub chapter: usize,
+    pub pos: (f32, f32),
+    pub yaw: f32,
+    pub health: f32,
+    pub inventory: Inventory,
+    /// Index into `combat::WEAPONS` of the weapon in hand.
+    pub weapon: usize,
+    /// Rounds loaded in each weapon.
+    pub loaded: [u32; 5],
+    pub upgrades: [u32; 5],
+    pub keys: [bool; 3],
+    pub unlocked: Vec<usize>,
+    pub taken: Vec<usize>,
+    pub killed: Vec<usize>,
+    pub events: Vec<usize>,
+    pub files: Vec<usize>,
+    pub flags: Flags,
+    pub assisted: bool,
+    pub seconds: f32,
+    /// State of each window, as `game::extras::Pane`.
+    pub windows: Vec<u8>,
+    pub safe_open: bool,
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Save {
-    pub has_played: bool,
-    pub intro_completed: bool,
-    pub best_escape_secs: Option<f32>,
-    /// The level a continued game starts at.
-    pub chapter: usize,
-    /// One bit per note found in this playthrough.
-    pub notes: u32,
+    pub version: u32,
+    pub checkpoint: Option<Checkpoint>,
     pub deaths: u32,
-    /// Seconds spent in the levels already cleared.
-    pub campaign_secs: f32,
+    /// One bit per ending seen.
+    pub endings: u32,
     pub settings: Settings,
 }
+
+pub const VERSION: u32 = 1;
 
 pub struct Store {
     path: Option<PathBuf>,
@@ -145,7 +185,10 @@ impl Store {
             Err(e) => store.error = Some(format!("Cannot read save file: {e}")),
         }
         store.data.settings.sanitize();
-        store.data.chapter = store.data.chapter.min(crate::campaign::CHAPTERS.len() - 1);
+        if let Some(c) = &mut store.data.checkpoint {
+            c.chapter = c.chapter.min(crate::campaign::CHAPTERS.len() - 1);
+            c.weapon %= crate::combat::WEAPONS.len();
+        }
         store
     }
 
@@ -177,7 +220,7 @@ pub fn default_path() -> Option<PathBuf> {
             .map(PathBuf::from)
             .or_else(|| home.map(|h| h.join(".local/share")))
     };
-    base.map(|b| b.join("liminal-backrooms/save.json"))
+    base.map(|b| b.join("necrosis/save.json"))
 }
 
 #[cfg(test)]
@@ -193,15 +236,15 @@ mod tests {
         std::env::var_os("CARGO_TARGET_DIR")
             .map(PathBuf::from)
             .unwrap_or(d)
-            .join(format!("liminal-test-{}", std::process::id()))
+            .join(format!("necrosis-test-{}", std::process::id()))
     }
 
     #[test]
     fn round_trip_and_bad_files() {
         let path = dir().join("save.json");
         let mut s = Store::open(&path);
-        assert!(s.error.is_none() && !s.data.has_played);
-        s.data.has_played = true;
+        assert!(s.error.is_none() && s.data.checkpoint.is_none());
+        s.data.checkpoint = Some(Checkpoint::default());
         s.data.settings.fov = 75.0;
         s.write();
         assert_eq!(Store::open(&path).data, s.data);
@@ -212,13 +255,13 @@ mod tests {
 
         std::fs::write(
             &path,
-            r#"{"settings":{"volume":9,"fov":3,"palette":99,"track":99}}"#,
+            r#"{"settings":{"volume":9,"fov":3,"retro":99,"track":99}}"#,
         )
         .unwrap();
         let odd = Store::open(&path).data.settings;
         assert_eq!(
-            (odd.volume, odd.fov, odd.palette, odd.track),
-            (1.0, 55.0, 0, 3)
+            (odd.volume, odd.fov, odd.retro, odd.track),
+            (1.0, 65.0, 0, 3)
         );
         std::fs::remove_dir_all(dir()).unwrap();
     }
@@ -235,6 +278,6 @@ mod tests {
         assert_eq!((s.volume, s.sensitivity), (0.0, SENS_MIN));
         s.step_volume(false);
         s.step_fov(false);
-        assert_eq!((s.volume, s.fov), (0.0, 85.0));
+        assert_eq!((s.volume, s.fov), (0.0, 55.0));
     }
 }

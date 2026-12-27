@@ -1,6 +1,5 @@
 //! Mixer and the adaptive sound director. Without a bank it only tracks state.
 
-use crate::entity::{Entity, Kind, State};
 use crate::level::Point;
 use crate::save::Settings;
 use crate::synth::{Bank, Clip, Surface, RATE};
@@ -19,7 +18,7 @@ pub enum Mode {
 }
 
 /// One-shot sounds. All but `Scare` index `Bank::sfx` in this order.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Sfx {
     Click,
     Switch,
@@ -33,6 +32,24 @@ pub enum Sfx {
     Door,
     Crash,
     Gasp,
+    Pistol,
+    Shotgun,
+    Magnum,
+    Flame,
+    Reload,
+    Empty,
+    /// A bullet or blade going into a body.
+    Impact,
+    /// Flesh coming apart.
+    Tear,
+    Blast,
+    /// Murmured speech, one for each speaker in `story::Who` order.
+    MurmurRick,
+    MurmurMika,
+    MurmurOkoro,
+    MurmurSand,
+    MurmurStranger,
+    MurmurZero,
     /// A random stinger.
     Scare,
 }
@@ -205,12 +222,33 @@ impl Mixer {
     }
 }
 
+pub const MURMURS: [Sfx; 6] = [
+    Sfx::MurmurRick,
+    Sfx::MurmurMika,
+    Sfx::MurmurOkoro,
+    Sfx::MurmurSand,
+    Sfx::MurmurStranger,
+    Sfx::MurmurZero,
+];
+
+/// The nearest thing that can be heard.
+#[derive(Clone, Copy, Debug)]
+pub struct Creature {
+    /// Which of the synthesized voices it uses.
+    pub voice: usize,
+    pub pos: Point,
+    pub moving: bool,
+    pub hunting: bool,
+    /// Behind a wall.
+    pub muffled: bool,
+}
+
 /// What the director needs to know about the frame.
-pub struct Frame<'a> {
+pub struct Frame {
     pub time: f32,
     pub dt: f32,
     pub dread: f32,
-    pub entity: Option<&'a Entity>,
+    pub creature: Option<Creature>,
     pub player: Point,
     pub yaw: f32,
     pub speed: f32,
@@ -304,8 +342,7 @@ impl Audio {
     }
 
     /// Chooses the ambience and monster for the next time the game plays.
-    pub fn set_level(&mut self, place: usize, kind: Kind) {
-        let creature = kind as usize;
+    pub fn set_level(&mut self, place: usize, creature: usize) {
         if (place, creature) != (self.place, self.creature) {
             (self.place, self.creature) = (place, creature);
             if self.mode == Mode::Game {
@@ -372,9 +409,9 @@ impl Audio {
     }
 
     /// The monster's scream or roar.
-    pub fn cry(&mut self, kind: Kind, volume: f32) {
+    pub fn cry(&mut self, voice: usize, volume: f32) {
         let v = (volume * self.volume).clamp(0.0, 1.0);
-        self.with(|m| m.shot(ClipId::Cry(kind as usize), v, v));
+        self.with(|m| m.shot(ClipId::Cry(voice), v, v));
     }
 
     fn span(&mut self, a: f32, b: f32) -> f32 {
@@ -392,7 +429,7 @@ impl Audio {
             self.with(|m| m.set_vol(BREATH, 0.0, 0.0));
             return;
         }
-        let hunting = f.entity.is_some_and(|e| e.state.aggressive());
+        let hunting = f.creature.is_some_and(|c| c.hunting);
 
         if self.mode == Mode::Game {
             let base = self.music_volume() * vol;
@@ -462,8 +499,9 @@ impl Audio {
             }
         }
 
-        if let Some(e) = f.entity {
-            self.creature(e, &f, hunting);
+        match f.creature {
+            Some(c) => self.creature(c, &f),
+            None => self.with(|m| m.set_vol(BREATH, 0.0, 0.0)),
         }
 
         if self.mode == Mode::Game && !hunting {
@@ -479,16 +517,15 @@ impl Audio {
     }
 
     /// Breathing, strides and calls, panned and muffled by distance and walls.
-    fn creature(&mut self, e: &Entity, f: &Frame, hunting: bool) {
-        let vol = self.volume;
-        let kind = e.kind as usize;
-        let (dx, dz) = (e.pos.0 - f.player.0, e.pos.1 - f.player.1);
-        let dist = if e.present() {
-            dx.hypot(dz)
-        } else {
-            f32::INFINITY
-        };
-        let muffle = if !e.visible && dist > 5.0 { 0.55 } else { 1.0 };
+    fn creature(&mut self, c: Creature, f: &Frame) {
+        let (vol, hunting, kind) = (self.volume, c.hunting, c.voice);
+        if kind != self.creature {
+            self.creature = kind;
+            self.with(|m| m.start_loop(BREATH, ClipId::Breath(kind), 0.0, 0.2));
+        }
+        let (dx, dz) = (c.pos.0 - f.player.0, c.pos.1 - f.player.1);
+        let dist = dx.hypot(dz);
+        let muffle = if c.muffled && dist > 5.0 { 0.55 } else { 1.0 };
 
         let breath = if dist < 15.0 {
             let atten = (1.0 - dist / 15.0).powf(1.5) * muffle;
@@ -503,7 +540,7 @@ impl Audio {
             let atten = (1.0 - dist / max).max(0.0).powf(1.5) * muffle;
             pan_gains(dx, dz, f.yaw, (atten * base).min(1.0) * vol)
         };
-        if e.moving() {
+        if c.moving {
             self.stride -= f.dt;
             if self.stride <= 0.0 {
                 let (l, r) = spatial(28.0, if hunting { 1.0 } else { 0.75 });
@@ -526,7 +563,7 @@ impl Audio {
                 if l.max(r) > 0.01 {
                     self.with(|m| m.shot(id, l, r));
                 }
-                self.call = if matches!(e.state, State::Lurk | State::Windup | State::Hunt) {
+                self.call = if hunting {
                     self.span(1.1, 2.4)
                 } else {
                     self.span(3.0, 6.5)

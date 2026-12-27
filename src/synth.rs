@@ -434,6 +434,76 @@ fn breathing(secs: f32, pitch: f32, catch: f32, rng: &mut Rng) -> Vec<f32> {
     })
 }
 
+/// Guns and what they do, in the order of `audio::Sfx`.
+fn arms(rng: &mut Rng) -> Vec<Clip> {
+    let shot = |crack: f32, boom: f32, len: f32, rng: &mut Rng| {
+        let mut sig = burst(len, crack, 0.7, 4000.0, 22.0 / len, rng);
+        mix(&mut sig, &thump(len, boom, 1.4, 9.0 / len), 0.0, 1.6);
+        space(tear(sig, 2.5), 0.9, 1.1, 0.28, 0.9)
+    };
+    let pistol = shot(1800.0, 110.0, 0.35, rng);
+    let shotgun = shot(900.0, 70.0, 0.6, rng);
+    let magnum = shot(1200.0, 55.0, 0.8, rng);
+    let flame = {
+        let mut low = Svf::default();
+        let sig = render(0.3, |t| low.low(rng.noise(), 900.0, 0.8) * (1.0 - t / 0.3));
+        space(sig, 0.1, 0.3, 0.1, 0.45)
+    };
+    let mut reload = burst(0.06, 2400.0, 6.0, 900.0, 60.0, rng);
+    reload.resize(samples(0.7), 0.0);
+    mix(&mut reload, &burst(0.1, 900.0, 7.0, 600.0, 40.0, rng), 0.35, 0.9);
+    mix(&mut reload, &burst(0.05, 3100.0, 6.0, 900.0, 80.0, rng), 0.55, 0.7);
+    let empty = burst(0.05, 2600.0, 8.0, 2000.0, 110.0, rng);
+    let mut hit = wet(0.18, 14, 120.0, 900.0, rng);
+    mix(&mut hit, &thump(0.18, 90.0, 0.8, 28.0), 0.0, 1.0);
+    let mut rip = wet(0.6, 60, 200.0, 2200.0, rng);
+    mix(&mut rip, &burst(0.3, 700.0, 1.0, 200.0, 9.0, rng), 0.02, 0.8);
+    let mut blast = burst(1.1, 300.0, 0.6, 2000.0, 4.0, rng);
+    mix(&mut blast, &thump(1.1, 45.0, 2.0, 3.5), 0.0, 1.8);
+    vec![
+        pistol,
+        shotgun,
+        magnum,
+        flame,
+        space(reload, 0.2, 0.3, 0.1, 0.4),
+        space(empty, 0.1, 0.2, 0.08, 0.45),
+        space(hit, 0.15, 0.3, 0.12, 0.6),
+        space(rip, 0.3, 0.5, 0.15, 0.7),
+        space(tear(blast, 3.0), 1.4, 1.8, 0.35, 0.95),
+    ]
+}
+
+/// A short run of wordless syllables. Each speaker has a pitch and a manner;
+/// Sand is heard through a radio.
+fn murmur(who: usize, rng: &mut Rng) -> Clip {
+    const PITCH: [f32; 6] = [108.0, 205.0, 180.0, 130.0, 96.0, 285.0];
+    let mut sig = vec![0.0; samples(1.5)];
+    let mut at = 0.02;
+    while at < 1.2 {
+        let len = rng.range(0.09, 0.2);
+        let pitch = PITCH[who % 6] * rng.range(0.9, 1.18);
+        let open = rng.range(0.0, 1.0);
+        let syllable = voice(
+            len,
+            move |t| pitch * (1.0 - 0.15 * t / len),
+            move |_| [350.0 + 380.0 * open, 1100.0 + 700.0 * open, 2600.0],
+            0.12,
+            0.08,
+            rng,
+        );
+        let soft = env_of(syllable, 0.02, 0.05);
+        mix(&mut sig, &soft, at, rng.range(0.6, 1.0));
+        at += len + rng.range(0.0, 0.08);
+    }
+    if who == 3 {
+        let (mut band, mut hiss) = (Svf::default(), Svf::default());
+        for s in &mut sig {
+            *s = band.band(*s * 3.0, 1500.0, 2.0).clamp(-0.5, 0.5) + hiss.high(rng.noise(), 3000.0, 0.7) * 0.02;
+        }
+    }
+    space(sig, 0.15, 0.35, 0.1, 0.42)
+}
+
 /// Sounds in the order of `audio::Sfx`.
 fn effects() -> Vec<Clip> {
     let rng = &mut Rng::new(11);
@@ -509,7 +579,7 @@ fn effects() -> Vec<Clip> {
     })
     .collect();
 
-    vec![
+    let mut all = vec![
         space(click, 0.1, 0.5, 0.18, 0.4),
         space(switch, 0.6, 1.2, 0.3, 0.6),
         heartbeat(),
@@ -522,7 +592,10 @@ fn effects() -> Vec<Clip> {
         space(door, 2.0, 3.5, 0.4, 0.9),
         space(crash, 1.6, 2.8, 0.35, 0.95),
         space(gasp, 0.6, 1.4, 0.3, 0.6),
-    ]
+    ];
+    all.extend(arms(rng));
+    all.extend((0..6).map(|i| murmur(i, rng)));
+    all
 }
 
 // ---------------------------------------------------------------- monsters

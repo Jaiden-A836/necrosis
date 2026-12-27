@@ -1,326 +1,422 @@
-//! Drives whole sessions through the app with scripted input.
+//! Whole-game checks, driven through the same commands a player gives.
 
-use liminal_backrooms::app::{Action, App, Input, Screen};
-use liminal_backrooms::campaign::CHAPTERS;
-use liminal_backrooms::gfx::{Canvas, Key};
-use liminal_backrooms::level::Item;
-use liminal_backrooms::save::Store;
-use liminal_backrooms::{HEIGHT, WIDTH};
+use necrosis::app::{App, Input, Screen};
+use necrosis::body::Part;
+use necrosis::campaign::CHAPTERS;
+use necrosis::enemy::{Enemy, Kind, Rest};
+use necrosis::game::{self, Commands, Game, Out};
+use necrosis::gfx::{Canvas, Key};
+use necrosis::inventory::Item;
+use necrosis::level::{ahead, heading, Point};
+use necrosis::save::Store;
+use necrosis::story::Ending;
 
 const DT: f32 = 1.0 / 60.0;
 
-fn idle(app: &mut App, secs: f32) {
-    for _ in 0..(secs / DT) as usize {
-        app.update(DT, &Input::default());
+fn chapter(index: usize) -> Game {
+    let mut carry = game::fresh(false);
+    carry.chapter = index;
+    let mut g = Game::enter(&carry);
+    g.scene = None;
+    g
+}
+
+fn quiet(mut g: Game) -> Game {
+    g.enemies.clear();
+    g.triggers.clear();
+    g
+}
+
+fn steps(g: &mut Game, c: Commands, n: usize) {
+    for _ in 0..n {
+        g.step(DT, c);
     }
 }
 
-fn press(app: &mut App, key: Key) {
-    app.update(
-        DT,
-        &Input {
-            down: vec![key],
-            pressed: vec![key],
-            ..Default::default()
-        },
-    );
-}
-
-fn click(app: &mut App, action: Action) {
-    let r = app
-        .buttons()
-        .into_iter()
-        .find(|b| b.action == action)
-        .unwrap_or_else(|| panic!("no {action:?} button"))
-        .rect;
-    let at = Some((r.x + r.w / 2, r.y + r.h / 2));
-    app.update(
-        DT,
-        &Input {
-            mouse: at,
-            left: true,
-            ..Default::default()
-        },
-    );
-}
-
-/// Menu, through the whole story, into the maze.
-fn start() -> App {
-    let mut app = App::new(Store::memory(), 11);
-    click(&mut app, Action::Play);
-    idle(&mut app, 1.0);
-    assert_eq!(app.screen, Screen::Story);
-    press(&mut app, Key::Space);
-    for _ in 0..(90.0 / DT) as usize {
-        app.update(DT, &Input::default());
-        if app.screen == Screen::Playing {
-            break;
-        }
-    }
-    assert_eq!(app.screen, Screen::Playing);
-    assert!(app.store.data.intro_completed);
-    idle(&mut app, 0.5);
-    app
-}
-
-#[test]
-fn walking_to_the_green_door_wins() {
-    let mut app = start();
-    app.taken = vec![true; app.level.items.len()];
-    let path = app.level.find_path(app.player.pos, app.level.exit);
-    let mut waypoint = 0;
-    for _ in 0..(120.0 / DT) as usize {
-        // Keep the creature out of the way; this test is about the route.
-        app.entity.reset(app.level.entity_spawn);
-        let goal = path[waypoint.min(path.len() - 1)];
-        let (dx, dz) = (goal.0 - app.player.pos.0, goal.1 - app.player.pos.1);
-        if dx.hypot(dz) < 0.3 {
-            waypoint += 1;
-        }
-        app.player.yaw = dx.atan2(-dz);
-        app.update(
-            DT,
-            &Input {
-                down: vec![Key::W],
-                ..Default::default()
-            },
-        );
-        if app.screen != Screen::Playing {
-            break;
-        }
-    }
-    assert_eq!(app.screen, Screen::Escaped);
-    assert_eq!(app.store.data.chapter, 1);
-    assert!(app.store.data.campaign_secs > 5.0);
-}
-
-#[test]
-fn standing_in_front_of_it_loses_and_retry_restarts() {
-    let mut app = start();
-    app.entity.pos = (app.player.pos.0 + 1.2, app.player.pos.1);
-    idle(&mut app, 6.0);
-    assert_eq!(app.screen, Screen::Death);
-    press(&mut app, Key::R);
-    idle(&mut app, 1.0);
-    assert_eq!(app.screen, Screen::Loading);
-    idle(&mut app, 2.5);
-    press(&mut app, Key::Space);
-    idle(&mut app, 1.0);
-    assert_eq!(app.screen, Screen::Playing);
-    assert!(!app.entity.caught && app.run_time < 2.0);
-}
-
-#[test]
-fn pause_settings_and_resume_keep_the_run() {
-    let mut app = start();
-    let before = app.run_time;
-    press(&mut app, Key::Escape);
-    assert_eq!(app.screen, Screen::Paused);
-    idle(&mut app, 2.0);
-    assert_eq!(app.run_time, before);
-    click(&mut app, Action::OpenSettings);
-    let fov = app.store.data.settings.fov;
-    click(&mut app, Action::Fov);
-    assert!(app.store.data.settings.fov > fov);
-    press(&mut app, Key::Escape);
-    assert_eq!(app.screen, Screen::Paused);
-    click(&mut app, Action::MainMenu);
-    idle(&mut app, 1.0);
-    click(&mut app, Action::Resume);
-    idle(&mut app, 3.5);
-    press(&mut app, Key::Space);
-    idle(&mut app, 0.6);
-    assert_eq!(app.screen, Screen::Playing);
-    assert!(app.run_time >= before);
-}
-
-#[test]
-fn losing_focus_pauses() {
-    let mut app = start();
-    app.update(
-        DT,
-        &Input {
-            focus_lost: true,
-            ..Default::default()
-        },
-    );
-    assert_eq!(app.screen, Screen::Paused);
-}
-
-#[test]
-fn escape_alone_never_quits() {
-    let mut app = App::new(Store::memory(), 3);
-    press(&mut app, Key::Escape);
-    assert!(!app.quit);
-    // It highlights Quit, so a deliberate Enter still leaves.
-    press(&mut app, Key::Enter);
-    assert!(app.quit);
-
-    let mut app = start();
-    app.stage("gameover").unwrap();
-    press(&mut app, Key::Escape);
-    idle(&mut app, 1.0);
-    assert!(!app.quit && app.screen == Screen::Menu);
-}
-
-#[test]
-fn right_click_never_presses_quit() {
-    let mut app = App::new(Store::memory(), 4);
-    let r = app
-        .buttons()
-        .into_iter()
-        .find(|b| b.action == Action::Quit)
-        .unwrap()
-        .rect;
-    app.update(
-        DT,
-        &Input {
-            mouse: Some((r.x + 1, r.y + 1)),
-            right: true,
-            ..Default::default()
-        },
-    );
-    assert!(!app.quit);
-}
-
-#[test]
-fn the_story_waits_in_the_background() {
-    let mut app = App::new(Store::memory(), 5);
-    click(&mut app, Action::Play);
-    idle(&mut app, 1.0);
-    let timer = app.story.timer;
+/// Runs any scene to its end, answering with the first choice.
+fn watch(g: &mut Game) {
     for _ in 0..600 {
-        app.update(
+        if g.scene.is_none() {
+            return;
+        }
+        let choosing = g.scene.as_ref().is_some_and(|s| s.choice.is_some());
+        g.step(
             DT,
-            &Input {
-                background: true,
+            Commands {
+                answer: choosing.then_some(0),
+                skip: !choosing,
                 ..Default::default()
             },
         );
     }
-    assert_eq!(app.story.timer, timer);
+    panic!("scene never ended");
 }
 
-/// Stands the player on each objective and uses it.
-fn collect_objectives(app: &mut App) {
-    let spots: Vec<_> = app
-        .level
-        .items
-        .iter()
-        .filter(|i| i.kind == Item::Objective)
-        .map(|i| i.pos)
-        .collect();
-    for pos in spots {
-        app.entity.reset(app.level.entity_spawn);
-        app.player.pos = pos;
-        let before = app.progress().0;
-        let yaw = app.player.yaw;
-        // Tapping takes a fuse; holding burns a sac.
-        press(app, Key::E);
-        for _ in 0..150 {
-            app.update(
-                DT,
-                &Input {
-                    down: vec![Key::E],
-                    ..Default::default()
-                },
-            );
+fn face(g: &mut Game, at: Point) {
+    g.player.yaw = heading(g.player.pos, at);
+}
+
+/// A foe straight ahead in the open hall of the first chapter.
+fn hall(kind: Kind, far: f32) -> Game {
+    let mut g = quiet(chapter(0));
+    g.player.pos = g.level.center((3, 8));
+    g.player.yaw = std::f32::consts::FRAC_PI_2;
+    let at = ahead(g.player.pos, g.player.yaw, far);
+    let mut e = Enemy::new(kind, at, Rest::Stand, 1);
+    e.yaw = g.player.yaw + std::f32::consts::PI;
+    g.enemies.push(e);
+    g
+}
+
+const AIM: Commands = Commands {
+    forward: 0.0,
+    strafe: 0.0,
+    run: false,
+    crouch: false,
+    aim: true,
+    turn: (0.0, 0.0),
+    fire: false,
+    firing: false,
+    reload: false,
+    interact: false,
+    flashlight: false,
+    crouch_toggle: false,
+    quick_turn: false,
+    weapon: None,
+    firebomb: false,
+    flash: false,
+    heal: false,
+    answer: None,
+    skip: false,
+    advance: false,
+};
+
+#[test]
+fn shooting_spends_rounds_downs_an_enemy_and_reloading_refills() {
+    let mut g = hall(Kind::Patient, 4.0);
+    let loaded = g.loaded[1];
+    let spare = g.reserve();
+    for _ in 0..loaded {
+        g.step(DT, Commands { fire: true, ..AIM });
+        g.player.pitch = -0.08;
+        g.player.yaw = std::f32::consts::FRAC_PI_2;
+        steps(&mut g, AIM, 25);
+        if g.enemies[0].down() {
+            break;
         }
-        assert_eq!(app.player.yaw, yaw, "using something must not turn you");
-        assert_eq!(
-            app.progress().0,
-            before + 1,
-            "{pos:?} {:?} {:?}",
-            app.screen,
-            app.player.pos
-        );
+    }
+    assert!(g.enemies[0].down(), "{:?}", g.enemies[0].wounds);
+    assert!(g.loaded[1] < loaded);
+    let used = loaded - g.loaded[1];
+    steps(&mut g, Commands { reload: true, ..AIM }, 1);
+    steps(&mut g, AIM, 120);
+    assert_eq!(g.loaded[1], 12);
+    assert!(g.reserve() < spare || used == 0);
+}
+
+#[test]
+fn walls_stop_bullets() {
+    let mut g = quiet(chapter(0));
+    let level = &g.level;
+    // Two rooms with a wall between them.
+    let (from, to) = (level.center((1, 1)), level.center((5, 1)));
+    g.player.pos = from;
+    face(&mut g, to);
+    g.enemies.push(Enemy::new(Kind::Patient, to, Rest::Stand, 0));
+    assert!(g.aim(g.eye(), g.forward(), 40.0).is_none());
+}
+
+#[test]
+fn a_downed_body_can_be_finished_and_stays_down() {
+    let mut g = hall(Kind::Patient, 1.2);
+    let mut rng = fastrand::Rng::with_seed(1);
+    let from = g.player.pos;
+    while !g.enemies[0].down() {
+        g.enemies[0].hit(Part::Torso, 30.0, 0.0, false, from, &mut rng);
+    }
+    assert_eq!(g.prompt().as_deref(), Some("Finish it"));
+    steps(&mut g, Commands { interact: true, ..Default::default() }, 1);
+    assert!(!g.enemies[0].alive());
+}
+
+#[test]
+fn a_trine_needs_all_three_grafts_broken() {
+    let mut g = hall(Kind::Trine, 2.0);
+    let mut rng = fastrand::Rng::with_seed(1);
+    let from = g.player.pos;
+    let e = &mut g.enemies[0];
+    for i in 0..3 {
+        assert!(e.alive());
+        for _ in 0..10 {
+            e.hit(Part::Graft(i), 40.0, 0.0, true, from, &mut rng);
+        }
+    }
+    assert!(!e.alive());
+}
+
+#[test]
+fn a_grab_can_be_broken() {
+    let mut g = hall(Kind::Orderly, 1.4);
+    g.enemies[0].wake();
+    for _ in 0..600 {
+        g.step(DT, Commands::default());
+        if g.grab.is_some() {
+            break;
+        }
+    }
+    assert!(g.grab.is_some());
+    for _ in 0..game::STRUGGLE {
+        g.step(DT, Commands { interact: true, ..Default::default() });
+    }
+    assert!(g.grab.is_none() && g.player.health > 0.0);
+}
+
+#[test]
+fn an_unfought_enemy_kills_and_the_game_says_so() {
+    let mut g = hall(Kind::Runner, 4.0);
+    g.enemies[0].wake();
+    let mut died = false;
+    for _ in 0..60 * 60 {
+        g.step(DT, Commands::default());
+        died |= g.out.contains(&Out::Died);
+        g.out.clear();
+    }
+    assert!(died);
+}
+
+#[test]
+fn a_locked_door_opens_only_with_its_key() {
+    let mut g = quiet(chapter(0));
+    let i = g.level.doors.iter().position(|d| d.lock == Some(0)).expect("a locked door");
+    let door = g.level.doors[i].at;
+    g.player.pos = (door.0 - 1.8, door.1);
+    face(&mut g, door);
+    g.interact();
+    assert!(g.level.doors[i].shut() && g.level.doors[i].lock.is_some());
+    let key = g.level.markers.iter().find(|m| m.sign == b'a').expect("a key").at;
+    g.player.pos = key;
+    steps(&mut g, Commands::default(), 2);
+    assert!(g.keys[0]);
+    g.player.pos = (door.0 - 1.8, door.1);
+    face(&mut g, door);
+    g.interact();
+    steps(&mut g, Commands::default(), 60);
+    assert!(!g.level.doors[i].shut() && g.level.doors[i].lock.is_none());
+}
+
+#[test]
+fn a_save_restores_the_run() {
+    let mut g = chapter(0);
+    g.enemies[0].finish();
+    g.keys[0] = true;
+    g.items[0].taken = true;
+    g.inventory.add(Item::Shells, 5);
+    g.player.pos = g.level.center((3, 8));
+    g.player.health = 41.0;
+    g.flags.opened_door = true;
+    let c = g.checkpoint();
+    let back = Game::load(&c);
+    assert!(!back.enemies[0].alive() && back.enemies[1].alive());
+    assert!(back.keys[0] && back.items[0].taken && back.flags.opened_door);
+    assert_eq!(back.inventory, g.inventory);
+    assert_eq!((back.player.pos, back.player.health), (g.player.pos, 41.0));
+}
+
+#[test]
+fn every_chapter_can_be_finished() {
+    for index in 0..CHAPTERS.len() {
+        let mut g = chapter(index);
+        watch(&mut g);
+        // Collect what is needed and remove what would interrupt.
+        g.keys = [true; 3];
+        g.triggers.clear();
+        for e in &mut g.enemies {
+            e.finish();
+        }
+        steps(&mut g, Commands::default(), 2);
+        if index == CHAPTERS.len() - 1 {
+            watch(&mut g);
+            assert!(g.escape.is_some(), "carrying the cure starts the escape");
+        }
+        g.player.pos = g.level.exit;
+        g.interact();
+        let mut done = Vec::new();
+        for _ in 0..5 {
+            done.append(&mut g.out);
+            watch(&mut g);
+            done.append(&mut g.out);
+        }
+        let finished = done
+            .iter()
+            .any(|o| matches!(o, Out::ChapterDone | Out::Ended(_)));
+        assert!(finished, "chapter {index}: {done:?}");
     }
 }
 
 #[test]
-fn death_offers_a_way_back_to_the_menu_and_on_again() {
-    let mut app = start();
-    app.entity.pos = (app.player.pos.0 + 1.2, app.player.pos.1);
-    idle(&mut app, 6.0);
-    assert_eq!(app.screen, Screen::Death);
-    click(&mut app, Action::MainMenu);
-    idle(&mut app, 1.0);
-    assert_eq!(app.screen, Screen::Menu);
-    // CONTINUE starts the level again.
-    click(&mut app, Action::Resume);
-    idle(&mut app, 1.0);
-    assert_eq!(app.screen, Screen::Loading);
+fn a_boss_has_to_die_before_the_way_opens() {
+    let mut g = chapter(1);
+    g.scene = None;
+    g.player.pos = g.level.exit;
+    g.interact();
+    assert!(g.out.iter().all(|o| *o != Out::ChapterDone) && g.scene.is_none());
 }
 
 #[test]
-fn all_six_levels_lead_to_an_ending() {
-    let mut app = start();
-    for chapter in 0..CHAPTERS.len() {
-        assert_eq!(app.chapter, chapter);
-        collect_objectives(&mut app);
-        let (done, all) = app.progress();
-        assert_eq!(done, all, "level {chapter}");
-        app.entity.reset(app.level.entity_spawn);
-        app.player.pos = app.level.exit;
-        idle(&mut app, 0.1);
-        if chapter + 1 < CHAPTERS.len() {
-            assert_eq!(app.screen, Screen::Escaped);
-            click(&mut app, Action::NextLevel);
-            idle(&mut app, 3.5);
-            press(&mut app, Key::Space);
-            idle(&mut app, 1.5);
-            assert_eq!(app.screen, Screen::Playing);
-        }
+fn burning_it_all_ends_the_game_at_once() {
+    let mut g = chapter(5);
+    g.triggers.clear();
+    for e in &mut g.enemies {
+        e.finish();
     }
-    assert_eq!(app.screen, Screen::Ending);
-    assert!(app.store.data.best_escape_secs.is_some());
-}
-
-#[test]
-fn the_door_stays_sealed_without_its_objectives() {
-    let mut app = start();
-    app.entity.reset(app.level.entity_spawn);
-    app.player.pos = app.level.exit;
-    idle(&mut app, 0.1);
-    assert_eq!(app.screen, Screen::Playing);
-}
-
-#[test]
-fn every_button_fits_at_any_window_shape() {
-    for (w, h) in [
-        (800, 450),
-        (1280, 720),
-        (1280, 693),
-        (1919, 1079),
-        (1152, 720),
-    ] {
-        let mut canvas = Canvas::new(w, h);
-        for name in App::SCENES {
-            let mut app = App::new(Store::memory(), 1);
-            app.store.data.has_played = true;
-            app.stage(name).unwrap();
-            app.draw(&mut canvas);
-            for b in app.buttons() {
-                let r = b.rect;
-                assert!(
-                    r.x >= 0 && r.y >= 0 && r.x + r.w <= w as i32 && r.y + r.h <= h as i32,
-                    "{name} {:?} at {w}x{h}",
-                    b.action
-                );
+    steps(&mut g, Commands::default(), 1);
+    let mut ended = None;
+    for _ in 0..600 {
+        let choosing = g.scene.as_ref().is_some_and(|s| s.choice.is_some());
+        g.step(DT, Commands { answer: choosing.then_some(1), skip: !choosing, ..Default::default() });
+        for o in g.out.drain(..) {
+            if let Out::Ended(e) = o {
+                ended = Some(e);
             }
         }
     }
+    assert_eq!(ended, Some(Ending::Burn));
 }
 
 #[test]
-fn every_scene_draws() {
-    let mut canvas = Canvas::new(WIDTH, HEIGHT);
-    for name in App::SCENES {
-        let mut app = App::new(Store::memory(), 1);
-        app.stage(name).unwrap();
-        app.update(DT, &Input::default());
-        app.draw(&mut canvas);
-        assert!(canvas.px.iter().any(|&p| p != canvas.px[0]), "{name}");
+fn the_prologue_leads_to_the_first_chapter() {
+    let mut g = Game::prologue(false);
+    let mut done = false;
+    for _ in 0..60 * 240 {
+        g.step(DT, Commands::default());
+        done |= g.out.contains(&Out::ChapterDone);
+        g.out.clear();
+        if done {
+            break;
+        }
     }
-    assert!(App::new(Store::memory(), 1).stage("nope").is_err());
+    assert!(done);
+    let next = g.next_chapter();
+    assert_eq!(next.chapter, 0);
+    assert!(Game::enter(&next).scene.is_some());
+}
+
+fn press(app: &mut App, key: Key) {
+    app.update(DT, &Input { pressed: vec![key], ..Default::default() });
+}
+
+#[test]
+fn the_menus_start_pause_and_return() {
+    let mut app = App::new(Store::memory(), 1);
+    let mut canvas = Canvas::new(1280, 720);
+    app.draw(&mut canvas);
+    press(&mut app, Key::Enter);
+    assert_eq!(app.screen, Screen::Difficulty);
+    press(&mut app, Key::Enter);
+    assert_eq!(app.screen, Screen::Playing);
+    assert!(app.game.prologue);
+    press(&mut app, Key::Escape);
+    assert_eq!(app.screen, Screen::Paused);
+    press(&mut app, Key::Escape);
+    assert_eq!(app.screen, Screen::Playing);
+    app.draw(&mut canvas);
+}
+
+#[test]
+fn every_screen_can_be_set_up_and_drawn() {
+    let mut names: Vec<String> = [
+        "menu", "difficulty", "prologue", "fight", "gore", "case", "box", "file", "settings", "pause", "death", "window", "strongbox",
+    ]
+    .map(String::from)
+    .to_vec();
+    names.extend((1..=6).flat_map(|i| [format!("card:{i}"), format!("chapter:{i}"), format!("safe:{i}")]));
+    names.extend((0..Kind::ALL.len()).flat_map(|i| [format!("kind:{i}"), format!("down:{i}")]));
+    names.extend((0..18).map(|i| format!("scene:{i}")));
+    names.extend((0..4).map(|i| format!("ending:{i}")));
+    let mut canvas = Canvas::new(960, 540);
+    for name in names {
+        let mut app = App::new(Store::memory(), 1);
+        app.stage(&name).unwrap_or_else(|e| panic!("{name}: {e}"));
+        app.view = canvas.size();
+        for _ in 0..30 {
+            app.update(DT, &Input::default());
+        }
+        app.draw(&mut canvas);
+        if let Some(world) = app.world() {
+            assert!(world.moving.indices.iter().all(|&i| (i as usize) < world.moving.vertices.len()), "{name}");
+        }
+    }
+    assert!(App::new(Store::memory(), 1).stage("nowhere").is_err());
+}
+
+/// Run by hand in a release build: `cargo test --release frame_time -- --ignored --nocapture`.
+#[test]
+#[ignore = "needs a graphics card and prints a timing"]
+fn frame_time() {
+    use necrosis::gpu::Gpu;
+    let mut gpu = Gpu::headless().expect("no graphics card");
+    let mut app = App::new(Store::memory(), 1);
+    app.stage("gore").unwrap();
+    let mut canvas = Canvas::new(1280, 720);
+    app.view = canvas.size();
+    app.update(DT, &Input::default());
+    app.draw(&mut canvas);
+    let world = app.world().unwrap();
+    gpu.capture(Some(&world), &canvas).unwrap();
+    let start = std::time::Instant::now();
+    for _ in 0..120 {
+        gpu.capture(Some(&world), &canvas).unwrap();
+    }
+    println!("{:.2} ms a frame", start.elapsed().as_secs_f64() * 1000.0 / 120.0);
+}
+
+#[test]
+fn a_boarded_window_holds_and_an_open_one_lets_something_in() {
+    let mut g = quiet(chapter(0));
+    let w = g.windows[0];
+    g.player.pos = w.at;
+    g.board(0);
+    steps(&mut g, Commands::default(), 700);
+    assert!(g.enemies.is_empty());
+
+    let mut g = quiet(chapter(0));
+    g.player.pos = g.windows[0].at;
+    steps(&mut g, Commands::default(), 700);
+    assert_eq!(g.enemies.len(), 1);
+    assert_eq!(Game::load(&g.checkpoint()).windows[0].pane, g.windows[0].pane);
+}
+
+#[test]
+fn every_safe_opens_with_the_code_written_in_its_chapter() {
+    for (i, info) in CHAPTERS.iter().enumerate() {
+        let Some(safe) = info.safe else { continue };
+        let [a, b, c] = safe.code;
+        let written = format!("{a}-{b}-{c}");
+        assert!(info.files.iter().any(|f| f.text.contains(&written)), "{}", info.name);
+        let mut g = quiet(chapter(i));
+        assert!(g.strongbox.is_some(), "{}", info.name);
+        assert!(!g.try_safe([0, 0, 0]));
+        assert!(g.try_safe(safe.code));
+        assert!(Game::load(&g.checkpoint()).strongbox.unwrap().open);
+    }
+}
+
+#[test]
+fn death_takes_the_shape_of_what_did_it() {
+    use necrosis::game::extras::Fate;
+    assert_eq!(Fate::of(Some(Kind::Hound)), Fate::Torn);
+    assert_eq!(Fate::of(Some(Kind::Warden)), Fate::Thrown);
+    assert_eq!(Fate::of(None), Fate::Buried);
+    let mut g = quiet(chapter(0));
+    let at = ahead(g.player.pos, g.player.yaw, 1.0);
+    g.enemies.push(Enemy::new(Kind::Patient, at, Rest::Stand, 0));
+    g.enemies[0].wake();
+    g.player.health = 0.01;
+    for _ in 0..600 {
+        g.step(DT, Commands::default());
+        if g.dying.is_some() {
+            break;
+        }
+    }
+    assert_eq!(g.dying.expect("still alive").fate, Fate::Bitten);
 }

@@ -1,298 +1,567 @@
-//! The opening: a walk through a black wood to a door that stands on its own.
+//! The story: scenes played out in front of the player, the choices in them and
+//! the endings they lead to. Speech is murmured and subtitled.
 
-use crate::audio::{Audio, Mode, Sfx};
-use crate::gfx::{rgb, Canvas, Key};
-use crate::render::{Camera, Light};
-use crate::scene::{self, Cube};
-use crate::synth::Surface;
-use crate::ui;
+mod script;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
-pub enum Stage {
-    Words,
-    Walk,
-    Watcher,
+use crate::body::{Look, Stance};
+use serde::{Deserialize, Serialize};
+
+/// Who is speaking.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Who {
+    Rick,
+    Mika,
+    Okoro,
+    Sand,
+    Stranger,
+    Zero,
+}
+
+impl Who {
+    pub fn name(self) -> &'static str {
+        match self {
+            Who::Rick => "RICK",
+            Who::Mika => "MIKA",
+            Who::Okoro => "OKORO",
+            Who::Sand => "DR. SAND (RADIO)",
+            Who::Stranger => "MAN",
+            Who::Zero => "ANA",
+        }
+    }
+
+    /// Which murmured voice.
+    pub fn voice(self) -> usize {
+        self as usize
+    }
+
+    pub fn look(self) -> Look {
+        match self {
+            Who::Rick => Look::human([0.20, 0.34, 0.26], [0.12, 0.14, 0.18]),
+            Who::Mika => {
+                let mut l = Look::human([0.20, 0.36, 0.28], [0.12, 0.14, 0.18]);
+                l.scale = 0.95;
+                l.girth = 0.9;
+                l
+            }
+            Who::Okoro => {
+                let mut l = Look::human([0.14, 0.18, 0.34], [0.09, 0.10, 0.15]);
+                l.scale = 0.97;
+                l.skin.tint *= 0.62;
+                l
+            }
+            Who::Sand => Look::human([0.82, 0.82, 0.80], [0.25, 0.24, 0.22]),
+            Who::Stranger => Look::human([0.55, 0.42, 0.26], [0.22, 0.20, 0.18]),
+            Who::Zero => {
+                let mut l = Look::human([0.8, 0.8, 0.82], [0.6, 0.6, 0.6]);
+                l.scale = 0.72;
+                l.girth = 0.75;
+                l
+            }
+        }
+    }
+}
+
+/// What the story remembers.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Flags {
+    pub stayed_with_mika: bool,
+    pub opened_door: bool,
+    pub told_okoro: bool,
+    pub okoro_alive: bool,
+    pub has_evidence: bool,
+    /// Kept the suppressant by giving Mika a quick end.
+    pub kept_dose: bool,
+    pub gave_blood: bool,
+    pub carried_cure: bool,
+    pub met_okoro: bool,
+}
+
+/// The seven decisions, each with two answers.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Choice {
+    Mika,
     Door,
-    Fall,
-    Done,
+    Bite,
+    Water,
+    Mercy,
+    Blood,
+    Cure,
 }
 
-impl Stage {
-    fn length(self) -> f32 {
+impl Choice {
+    pub const ALL: [Choice; 7] = [
+        Choice::Mika,
+        Choice::Door,
+        Choice::Bite,
+        Choice::Water,
+        Choice::Mercy,
+        Choice::Blood,
+        Choice::Cure,
+    ];
+
+    pub fn options(self) -> [&'static str; 2] {
         match self {
-            Stage::Words => 9.0,
-            Stage::Walk => 15.0,
-            Stage::Watcher => 9.0,
-            Stage::Door => 11.0,
-            Stage::Fall => 5.0,
-            Stage::Done => f32::INFINITY,
+            Choice::Mika => ["Stay with Mika", "Run while you can"],
+            Choice::Door => ["Open the door", "Leave him"],
+            Choice::Bite => ["Show her the bite", "Pull your sleeve down"],
+            Choice::Water => ["Pull Okoro out", "Grab the evidence case"],
+            Choice::Mercy => ["End it for Mika", "Give Mika your only dose"],
+            Choice::Blood => ["Give Sand your blood", "Broadcast what Halden did"],
+            Choice::Cure => ["Carry the cure out in you", "Burn it, and you with it"],
         }
     }
 
-    fn next(self) -> Stage {
+    /// The answer taken if the player waits too long.
+    pub fn default_answer(self) -> usize {
         match self {
-            Stage::Words => Stage::Walk,
-            Stage::Walk => Stage::Watcher,
-            Stage::Watcher => Stage::Door,
-            Stage::Door => Stage::Fall,
-            Stage::Fall | Stage::Done => Stage::Done,
+            Choice::Mika | Choice::Mercy | Choice::Cure => 0,
+            Choice::Door | Choice::Bite | Choice::Water | Choice::Blood => 1,
+        }
+    }
+
+    pub fn record(self, answer: usize, flags: &mut Flags) {
+        let first = answer == 0;
+        match self {
+            Choice::Mika => flags.stayed_with_mika = first,
+            Choice::Door => flags.opened_door = first,
+            Choice::Bite => flags.told_okoro = first,
+            Choice::Water => {
+                flags.okoro_alive = first;
+                flags.has_evidence = !first;
+            }
+            Choice::Mercy => flags.kept_dose = first,
+            Choice::Blood => flags.gave_blood = first,
+            Choice::Cure => flags.carried_cure = first,
         }
     }
 }
 
-/// Walking pace through the wood, metres a second.
-const PACE: f32 = 1.15;
-/// Where the door stands, along the path.
-const DOOR_Z: f32 = -36.0;
-/// How far into the door stage it swings open.
-const OPENS: f32 = 5.0;
+/// Seconds to answer before the choice is made for you.
+pub const CHOICE_SECS: f32 = 12.0;
 
-pub struct Story {
-    pub stage: Stage,
-    pub timer: f32,
-    step: f32,
+/// Something a scene's actor or camera does.
+#[derive(Clone, Copy, Debug)]
+pub enum Beat {
+    Say(Who, &'static str),
+    Think(&'static str),
+    Wait(f32),
+    /// Puts someone `ahead` metres in front and `side` to the right.
+    Enter(Who, f32, f32, Stance),
+    Walk(Who, f32, f32, f32),
+    Pose(Who, Stance),
+    Leave(Who),
+    /// Blood bursts from someone.
+    Wound(Who),
+    Shot,
+    Crash,
+    Scare,
+    Ask(Choice),
+    /// Plays one list or the other.
+    If(fn(&Flags) -> bool, &'static [Beat], &'static [Beat]),
+    /// Darkness comes (true) or lifts.
+    Black(bool),
+    /// Looking out of the windscreen as the road goes by.
+    Drive(bool),
+    /// Flat on your back or back on your feet.
+    Fallen(bool),
+    Met,
 }
 
-fn ease(t: f32) -> f32 {
-    let t = t.clamp(0.0, 1.0);
-    t * t * (3.0 - 2.0 * t)
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SceneId {
+    Prologue,
+    FirstContact,
+    TrappedMan,
+    Glass,
+    Okoro,
+    Stairwell,
+    Basement,
+    Water,
+    Drain,
+    Pulse,
+    Warden,
+    Mika,
+    Sand,
+    Mother,
+    Decision,
+    Root,
+    PatientZero,
+    Last,
 }
 
-impl Default for Story {
-    fn default() -> Self {
-        Self::new()
+impl SceneId {
+    pub const ALL: [SceneId; 18] = [
+        SceneId::Prologue,
+        SceneId::FirstContact,
+        SceneId::TrappedMan,
+        SceneId::Glass,
+        SceneId::Okoro,
+        SceneId::Stairwell,
+        SceneId::Basement,
+        SceneId::Water,
+        SceneId::Drain,
+        SceneId::Pulse,
+        SceneId::Warden,
+        SceneId::Mika,
+        SceneId::Sand,
+        SceneId::Mother,
+        SceneId::Decision,
+        SceneId::Root,
+        SceneId::PatientZero,
+        SceneId::Last,
+    ];
+
+    pub fn beats(self) -> &'static [Beat] {
+        script::beats(self)
     }
 }
 
-impl Story {
-    pub fn new() -> Self {
-        Story {
-            stage: Stage::Words,
+/// Someone standing in a scene, relative to where the player started watching.
+#[derive(Clone, Copy, Debug)]
+pub struct Actor {
+    pub who: Who,
+    pub ahead: f32,
+    pub side: f32,
+    pub stance: Stance,
+    goal: (f32, f32),
+    pace: f32,
+    pub phase: f32,
+}
+
+/// Something a scene asks the game to do.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Cue {
+    Speak(Who, f32),
+    Shot,
+    Crash,
+    Scare,
+    Wound(Who),
+    Chose(Choice, usize),
+}
+
+/// A scene being played.
+pub struct Scene {
+    pub id: SceneId,
+    queue: std::collections::VecDeque<Beat>,
+    timer: f32,
+    pub line: Option<(Who, &'static str, bool)>,
+    pub choice: Option<Choice>,
+    pub actors: Vec<Actor>,
+    pub black: f32,
+    black_goal: f32,
+    pub driving: bool,
+    pub fallen: bool,
+    /// Seconds since it began.
+    pub age: f32,
+}
+
+fn reading_time(text: &str) -> f32 {
+    1.6 + text.chars().count() as f32 * 0.052
+}
+
+impl Scene {
+    pub fn new(id: SceneId) -> Self {
+        Scene {
+            id,
+            queue: id.beats().iter().copied().collect(),
             timer: 0.0,
-            step: 0.0,
+            line: None,
+            choice: None,
+            actors: Vec::new(),
+            black: 0.0,
+            black_goal: 0.0,
+            driving: false,
+            fallen: false,
+            age: 0.0,
         }
     }
 
     pub fn done(&self) -> bool {
-        self.stage == Stage::Done
+        self.queue.is_empty() && self.timer <= 0.0 && self.choice.is_none()
     }
 
-    /// Space or Enter skips the whole opening.
-    pub fn key(&mut self, key: Key) {
-        if matches!(key, Key::Space | Key::Enter) && (self.stage > Stage::Words || self.timer > 0.8)
-        {
-            self.stage = Stage::Done;
-        }
+    /// Seconds left to answer.
+    pub fn time_left(&self) -> f32 {
+        self.timer.max(0.0)
     }
 
-    /// How far down the path the walker has got.
-    fn travelled(&self) -> f32 {
-        let walk = Stage::Walk.length() * PACE;
-        match self.stage {
-            Stage::Words => 0.0,
-            Stage::Walk => self.timer * PACE,
-            // Stops dead, then edges on.
-            Stage::Watcher => walk + (self.timer - 6.0).max(0.0) * 0.6,
-            Stage::Door => {
-                let from = walk + (Stage::Watcher.length() - 6.0) * 0.6;
-                let to = -DOOR_Z - 2.2;
-                let t = self.timer / Stage::Door.length();
-                if self.timer < OPENS + 2.0 {
-                    from + (to - from) * ease(t * 1.5)
-                } else {
-                    // Through it.
-                    let start =
-                        from + (to - from) * ease((OPENS + 2.0) / Stage::Door.length() * 1.5);
-                    start + ease((self.timer - OPENS - 2.0) / 4.0) * (-DOOR_Z + 0.6 - start)
-                }
-            }
-            Stage::Fall | Stage::Done => -DOOR_Z + 0.6,
-        }
-    }
-
-    pub fn update(&mut self, dt: f32, audio: &mut Audio) {
-        let before = self.timer;
-        let was = self.travelled();
-        self.timer += dt;
-        let t = self.timer;
-        let crossed = |at: f32| before < at && t >= at;
-        if self.stage != Stage::Done && self.stage != Stage::Fall {
-            audio.set_mode(Mode::Woods);
-        }
-        match self.stage {
-            Stage::Words if crossed(4.6) => audio.play(Sfx::Whisper, 0.5),
-            Stage::Watcher if crossed(2.4) => audio.play(Sfx::Scare, 0.7),
-            Stage::Watcher if crossed(5.2) => audio.play(Sfx::Gasp, 0.6),
-            Stage::Door if crossed(OPENS) => audio.play(Sfx::Door, 1.0),
-            Stage::Fall if crossed(0.05) => {
-                audio.set_mode(Mode::Silent);
-                audio.play(Sfx::Crash, 1.0);
-            }
-            Stage::Fall if crossed(2.4) => audio.play(Sfx::Heartbeat, 1.0),
-            _ => {}
-        }
-        self.step += (self.travelled() - was) * 1.5;
-        if self.step >= 1.0 {
-            self.step = 0.0;
-            audio.footstep(Surface::Earth, 0.55);
-        }
-        if self.timer >= self.stage.length() {
-            self.stage = self.stage.next();
+    /// Takes an answer to the question on screen.
+    pub fn answer(&mut self, answer: usize, flags: &mut Flags, cues: &mut Vec<Cue>) {
+        if let Some(choice) = self.choice.take() {
+            choice.record(answer.min(1), flags);
+            cues.push(Cue::Chose(choice, answer.min(1)));
             self.timer = 0.0;
         }
     }
 
-    /// The 3D view for this stage, or `None` for the black screens.
-    pub fn scene(&self, time: f32, fov: f32) -> Option<(Vec<Cube>, [f32; 3], Camera, Light)> {
-        if !matches!(self.stage, Stage::Walk | Stage::Watcher | Stage::Door) {
-            return None;
+    /// Drops the current line so the next beat comes at once.
+    pub fn hurry(&mut self) {
+        if self.choice.is_none() {
+            self.timer = 0.0;
         }
-        let z = -self.travelled();
-        let moving = self.stage != Stage::Watcher || self.timer > 6.0;
-        let bob = if moving {
-            (self.travelled() * 4.6).sin() * 0.045
-        } else {
-            (time * 1.7).sin() * 0.012
-        };
-        let sway = (time * 0.53).sin() * 0.5 + (time * 1.3).sin() * 0.12;
-        // The walker's eyes wander; when something is there they stick to it.
-        let look = match self.stage {
-            Stage::Watcher => {
-                -2.6 * ease((self.timer - 1.0) / 1.6) * (1.0 - ease((self.timer - 6.0) / 1.5))
-            }
-            Stage::Door => sway * (1.0 - ease(self.timer / 3.0)),
-            _ => sway,
-        };
-        let eye = [(time * 0.31).sin() * 0.12, 1.65 + bob, z];
-        let target = [look, 1.6 + bob * 0.5, z - 6.0];
-
-        let open = match self.stage {
-            Stage::Door => ease((self.timer - OPENS) / 2.2),
-            _ => 0.0,
-        };
-        let mut cubes = scene::woods(time, z, DOOR_Z, open);
-        if self.stage == Stage::Watcher && (1.8..5.2).contains(&self.timer) {
-            scene::watcher(
-                &mut cubes,
-                [-3.1, z - 8.0],
-                ((self.timer - 4.4) / 0.8).clamp(0.0, 1.0),
-            );
-        }
-        // The torch stutters while it is being watched.
-        let failing = self.stage == Stage::Watcher
-            && (4.4..6.4).contains(&self.timer)
-            && (self.timer * 31.0).sin() + (self.timer * 7.0).sin() > -0.2;
-        let light = Light {
-            ambient: 1.25,
-            flashlight: !failing,
-            fog: 0.05,
-        };
-        Some((
-            cubes,
-            [0.075, 0.115, 0.19],
-            Camera { eye, target, fov },
-            light,
-        ))
     }
 
-    pub fn overlay(&self, cv: &mut Canvas) {
-        let (w, h) = cv.size();
-        let t = self.timer;
-        match self.stage {
-            Stage::Words => {
-                cv.clear(0);
-                let (line, start) = if t < 4.6 {
-                    ("YOU HAVE BEEN WALKING FOR A LONG TIME.", 0.6)
+    /// Runs to the end without the showing, stopping only at a question.
+    pub fn skip(&mut self, flags: &mut Flags, cues: &mut Vec<Cue>) {
+        if self.choice.is_some() {
+            return;
+        }
+        self.timer = 0.0;
+        self.line = None;
+        while let Some(beat) = self.queue.pop_front() {
+            match beat {
+                Beat::Ask(_) => {
+                    self.step(beat, flags, cues);
+                    return;
+                }
+                Beat::Say(..) | Beat::Think(_) | Beat::Wait(_) => {}
+                Beat::Shot | Beat::Crash | Beat::Scare | Beat::Wound(_) => {}
+                _ => self.step(beat, flags, cues),
+            }
+        }
+        self.black = self.black_goal;
+    }
+
+    fn actor(&mut self, who: Who) -> Option<&mut Actor> {
+        self.actors.iter_mut().find(|a| a.who == who)
+    }
+
+    fn step(&mut self, beat: Beat, flags: &mut Flags, cues: &mut Vec<Cue>) {
+        match beat {
+            Beat::Say(who, text) => {
+                self.timer = reading_time(text);
+                self.line = Some((who, text, false));
+                cues.push(Cue::Speak(who, self.timer));
+            }
+            Beat::Think(text) => {
+                self.timer = reading_time(text);
+                self.line = Some((Who::Rick, text, true));
+            }
+            Beat::Wait(secs) => {
+                self.timer = secs;
+                self.line = None;
+            }
+            Beat::Enter(who, ahead, side, stance) => {
+                self.actors.retain(|a| a.who != who);
+                self.actors.push(Actor {
+                    who,
+                    ahead,
+                    side,
+                    stance,
+                    goal: (ahead, side),
+                    pace: 0.0,
+                    phase: 0.0,
+                });
+            }
+            Beat::Walk(who, ahead, side, pace) => {
+                if let Some(a) = self.actor(who) {
+                    a.goal = (ahead, side);
+                    a.pace = pace;
+                    a.stance = if pace > 2.0 { Stance::Run } else { Stance::Walk };
+                }
+            }
+            Beat::Pose(who, stance) => {
+                if let Some(a) = self.actor(who) {
+                    a.stance = stance;
+                }
+            }
+            Beat::Leave(who) => self.actors.retain(|a| a.who != who),
+            Beat::Wound(who) => cues.push(Cue::Wound(who)),
+            Beat::Shot => cues.push(Cue::Shot),
+            Beat::Crash => cues.push(Cue::Crash),
+            Beat::Scare => cues.push(Cue::Scare),
+            Beat::Ask(choice) => {
+                self.choice = Some(choice);
+                self.timer = CHOICE_SECS;
+            }
+            Beat::If(test, yes, no) => {
+                let list = if test(flags) { yes } else { no };
+                for &beat in list.iter().rev() {
+                    self.queue.push_front(beat);
+                }
+            }
+            Beat::Black(on) => self.black_goal = f32::from(on),
+            Beat::Drive(on) => self.driving = on,
+            Beat::Fallen(on) => self.fallen = on,
+            Beat::Met => flags.met_okoro = true,
+        }
+    }
+
+    pub fn update(&mut self, dt: f32, flags: &mut Flags, cues: &mut Vec<Cue>) {
+        self.age += dt;
+        self.black += (self.black_goal - self.black).clamp(-dt * 1.6, dt * 1.6);
+        for a in &mut self.actors {
+            a.phase += dt * if a.pace > 0.0 { 1.2 + a.pace * 2.4 } else { 1.2 };
+            if a.pace > 0.0 {
+                let (dx, dz) = (a.goal.0 - a.ahead, a.goal.1 - a.side);
+                let d = dx.hypot(dz);
+                let step = a.pace * dt;
+                if d <= step {
+                    (a.ahead, a.side) = a.goal;
+                    a.pace = 0.0;
+                    a.stance = Stance::Stand;
                 } else {
-                    ("DO NOT COUNT THE TREES.", 4.9)
-                };
-                fading(cv, h / 2 - 12, line, t - start, 3.4);
+                    a.ahead += dx / d * step;
+                    a.side += dz / d * step;
+                }
             }
-            Stage::Walk => {
-                black_over(cv, 1.0 - ease(t / 3.0));
-                fading(cv, h - 70, "You have passed this one before.", t - 7.5, 4.0);
-            }
-            Stage::Watcher => fading(cv, h - 70, "Do not stop.", t - 6.0, 2.6),
-            Stage::Door => {
-                fading(cv, h - 70, "It was left open for you.", t - 6.2, 3.2);
-                black_over(cv, ease((t - 9.3) / 1.5));
-            }
-            Stage::Fall => {
-                cv.clear(0);
-                fading(cv, h / 2 - 12, "ONE.", t - 2.4, 2.4);
-            }
-            Stage::Done => cv.clear(0),
         }
-        ui::text(
-            cv,
-            w - ui::width("[SPACE] SKIP   [ESC] MENU", ui::SMALL) - 16,
-            h - 24,
-            "[SPACE] SKIP   [ESC] MENU",
-            ui::SMALL,
-            rgb(70, 75, 80),
-        );
+        self.timer -= dt;
+        if self.timer > 0.0 {
+            return;
+        }
+        if let Some(choice) = self.choice {
+            self.answer(choice.default_answer(), flags, cues);
+        }
+        self.line = None;
+        while self.timer <= 0.0 {
+            let Some(beat) = self.queue.pop_front() else {
+                break;
+            };
+            self.step(beat, flags, cues);
+        }
     }
 }
 
-fn black_over(cv: &mut Canvas, alpha: f32) {
-    let (w, h) = cv.size();
-    if alpha > 0.0 {
-        cv.rect_alpha(0, 0, w, h, 0, alpha.min(1.0));
-    }
+/// How the night ends.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Ending {
+    Cure,
+    Spread,
+    Burn,
+    Turn,
 }
 
-/// A line that rises out of the dark and sinks back, over `secs`.
-fn fading(cv: &mut Canvas, y: i32, line: &str, t: f32, secs: f32) {
-    if t <= 0.0 || t >= secs {
-        return;
+impl Ending {
+    pub fn of(f: &Flags) -> Ending {
+        if !f.carried_cure {
+            Ending::Burn
+        } else if !f.kept_dose && !f.gave_blood {
+            Ending::Turn
+        } else if f.gave_blood && !f.has_evidence {
+            Ending::Spread
+        } else {
+            Ending::Cure
+        }
     }
-    let level = (t / 0.9).min((secs - t) / 0.9).min(1.0);
-    let shade = (215.0 * level) as u8;
-    let (w, _) = cv.size();
-    let back = ui::width(line, ui::LABEL) + 28;
-    cv.rect_alpha(w / 2 - back / 2, y - 6, back, 28, 0, 0.75 * level);
-    ui::center(
-        cv,
-        w / 2,
-        y,
-        line,
-        ui::LABEL,
-        rgb(shade, shade, shade.saturating_add(8)),
-    );
+
+    pub fn title(self) -> &'static str {
+        match self {
+            Ending::Cure => "DAYBREAK",
+            Ending::Spread => "CARRIER",
+            Ending::Burn => "CLEAN BURN",
+            Ending::Turn => "THE HOST",
+        }
+    }
+
+    pub fn text(self, f: &Flags) -> Vec<&'static str> {
+        let mut out = match self {
+            Ending::Cure => vec![
+                "Rick walks out of Saint Orsola at six in the morning.",
+                "His blood holds the Graft still. In a month there is a vaccine.",
+            ],
+            Ending::Spread => vec![
+                "Rick walks out, and Halden's people are waiting with a needle.",
+                "They have his blood. By spring the Graft is on three continents.",
+            ],
+            Ending::Burn => vec![
+                "The fuel lines open and the Root screams with every mouth it has.",
+                "Rick does not try the stairs. The city wakes to smoke, and nothing else.",
+            ],
+            Ending::Turn => vec![
+                "Rick makes it to the street. The dose went to someone else.",
+                "He sits down against the wall, and waits, and feels his hand start to think.",
+            ],
+        };
+        out.push(if f.okoro_alive {
+            "Officer Okoro testifies for eleven days and does not once lower their eyes."
+        } else {
+            "Officer Okoro's name is on a plaque that does not say how."
+        });
+        out.push(if f.has_evidence {
+            "The yellow case reaches a newsroom. Halden's board is arrested."
+        } else if f.gave_blood {
+            "Halden calls it a tragic accident, and is believed."
+        } else {
+            "The broadcast is called a hoax, then quietly stops being called one."
+        });
+        if f.opened_door {
+            out.push("A man named Bram Cole tells anyone who will listen that a paramedic opened a door.");
+        }
+        out
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    #[test]
-    fn the_opening_plays_through_without_input() {
-        let mut story = Story::new();
-        let mut audio = Audio::silent();
-        let mut seen = Vec::new();
-        for _ in 0..3600 {
-            story.update(1.0 / 60.0, &mut audio);
-            if seen.last() != Some(&story.stage) {
-                seen.push(story.stage);
+    fn play(id: SceneId, flags: &mut Flags, answer: usize) -> Vec<Cue> {
+        let mut scene = Scene::new(id);
+        let mut cues = Vec::new();
+        for _ in 0..60_000 {
+            scene.update(1.0 / 60.0, flags, &mut cues);
+            if scene.choice.is_some() {
+                scene.answer(answer, flags, &mut cues);
             }
-            if story.done() {
-                break;
+            if scene.done() {
+                return cues;
             }
         }
-        assert!(story.done());
-        assert_eq!(seen.len(), 6);
-        assert!(seen.is_sorted());
+        panic!("{id:?} never ends");
     }
 
     #[test]
-    fn the_walk_never_goes_backwards() {
-        let mut story = Story::new();
-        let mut audio = Audio::silent();
-        let mut last = 0.0;
-        while !story.done() {
-            story.update(1.0 / 60.0, &mut audio);
-            assert!(story.travelled() >= last - 0.001, "{:?}", story.stage);
-            last = story.travelled();
+    fn every_scene_ends_and_can_be_skipped() {
+        for id in SceneId::ALL {
+            for answer in 0..2 {
+                play(id, &mut Flags::default(), answer);
+            }
+            let mut scene = Scene::new(id);
+            let (mut flags, mut cues) = (Flags::default(), Vec::new());
+            for _ in 0..8 {
+                scene.skip(&mut flags, &mut cues);
+                scene.answer(0, &mut flags, &mut cues);
+            }
+            scene.skip(&mut flags, &mut cues);
+            assert!(scene.done(), "{id:?}");
         }
+    }
+
+    #[test]
+    fn every_choice_is_asked_somewhere_and_changes_something() {
+        let mut asked = Vec::new();
+        for id in SceneId::ALL {
+            for cue in play(id, &mut Flags::default(), 0) {
+                if let Cue::Chose(c, _) = cue {
+                    asked.push(c);
+                }
+            }
+        }
+        for choice in Choice::ALL {
+            assert!(asked.contains(&choice), "{choice:?}");
+            let (mut a, mut b) = (Flags::default(), Flags::default());
+            choice.record(0, &mut a);
+            choice.record(1, &mut b);
+            assert_ne!(a, b);
+        }
+    }
+
+    #[test]
+    fn all_four_endings_can_be_reached() {
+        let mut seen = Vec::new();
+        for bits in 0..128u32 {
+            let mut f = Flags::default();
+            for (i, choice) in Choice::ALL.into_iter().enumerate() {
+                choice.record((bits >> i & 1) as usize, &mut f);
+            }
+            let ending = Ending::of(&f);
+            assert!(!ending.text(&f).is_empty());
+            if !seen.contains(&ending) {
+                seen.push(ending);
+            }
+        }
+        assert_eq!(seen.len(), 4);
     }
 }

@@ -1,19 +1,27 @@
 mod platform;
 
-use liminal_backrooms::app::{App, Input};
-use liminal_backrooms::audio::Mixer;
-use liminal_backrooms::gfx::{Canvas, Key, KeyRepeat, MouseButton};
-use liminal_backrooms::save::{self, Store};
-use liminal_backrooms::synth::Bank;
-use liminal_backrooms::{HEIGHT, WIDTH};
-use platform::{Fullscreen, FullscreenSync, MouseGrab, NativeWindow};
+use necrosis::app::{App, Input};
+use necrosis::audio::Mixer;
+use necrosis::gfx::{Canvas, Key};
+use necrosis::gpu::Gpu;
+use necrosis::save::{self, Store};
+use necrosis::synth::Bank;
+use necrosis::{HEIGHT, WIDTH};
+use platform::{Fullscreen, FullscreenSync, MouseGrab};
 use std::path::PathBuf;
 use std::process::ExitCode;
 use std::sync::{Arc, Mutex};
+use std::time::Instant;
+use winit::application::ApplicationHandler;
+use winit::dpi::LogicalSize;
+use winit::event::{DeviceEvent, DeviceId, ElementState, MouseButton, WindowEvent};
+use winit::event_loop::{ActiveEventLoop, EventLoop};
+use winit::keyboard::PhysicalKey;
+use winit::window::{Window, WindowId};
 
-const HELP: &str = "Liminal Backrooms - first-person stealth horror
+const HELP: &str = "Necrosis - first-person survival horror
 
-Usage: liminal-backrooms [OPTIONS]
+Usage: necrosis [OPTIONS]
 
 Options:
   --no-audio             Run without opening an audio device
@@ -62,7 +70,7 @@ fn parse(mut argv: impl Iterator<Item = String>) -> Result<Option<Args>, String>
                 return Ok(None);
             }
             "-V" | "--version" => {
-                println!("liminal-backrooms {}", env!("CARGO_PKG_VERSION"));
+                println!("necrosis {}", env!("CARGO_PKG_VERSION"));
                 return Ok(None);
             }
             other => return Err(format!("unknown option '{other}' (see --help)")),
@@ -88,11 +96,12 @@ fn screenshot(args: &Args, path: &str) -> Result<(), String> {
     let mut canvas = Canvas::new(w, h);
     app.view = canvas.size();
     let idle = Input::default();
-    for _ in 1..args.frames.unwrap_or(1) {
+    for _ in 0..args.frames.unwrap_or(1) {
         app.update(1.0 / 60.0, &idle);
     }
     app.draw(&mut canvas);
-    canvas
+    Gpu::headless()?
+        .capture(app.world().as_ref(), &canvas)?
         .save_png(path)
         .map_err(|e| format!("cannot write {path}: {e}"))
 }
@@ -130,125 +139,251 @@ fn start_audio(app: &mut App, bank: Bank) -> Result<cpal::Stream, String> {
     Ok(stream)
 }
 
-fn open_window() -> Result<minifb::Window, String> {
-    let mut window = minifb::Window::new(
-        "Liminal Backrooms",
-        WIDTH,
-        HEIGHT,
-        minifb::WindowOptions {
-            resize: true,
-            // The picture is drawn at the window's own size. minifb's aspect
-            // modes place it using a stale view size.
-            scale_mode: minifb::ScaleMode::Stretch,
-            ..Default::default()
-        },
-    )
-    .map_err(|e| format!("cannot open a window: {e}"))?;
-    window.set_target_fps(60);
-    Ok(window)
+/// The running game and its window.
+struct Session {
+    app: App,
+    /// The save goes to disk even if the system closes the window.
+    failure: Option<String>,
+    window: Option<Arc<Window>>,
+    gpu: Option<Gpu>,
+    canvas: Canvas,
+    /// Sound takes a moment to synthesize; the window does not wait for it.
+    pending: Option<std::thread::JoinHandle<Bank>>,
+    stream: Option<cpal::Stream>,
+    fullscreen: FullscreenSync,
+    grab: MouseGrab,
+    last: Instant,
+    down: Vec<Key>,
+    input: Input,
+    focused: bool,
+    /// Left and right buttons being held.
+    held: (bool, bool),
+}
+
+impl Session {
+    fn new(args: &Args) -> Self {
+        let store = match args.save.clone().or_else(save::default_path) {
+            Some(p) => Store::open(&p),
+            None => Store::memory(),
+        };
+        Session {
+            app: App::new(store, fastrand::u64(..)),
+            failure: None,
+            window: None,
+            gpu: None,
+            canvas: Canvas::new(WIDTH, HEIGHT),
+            pending: (!args.no_audio).then(|| std::thread::spawn(Bank::synthesize)),
+            stream: None,
+            fullscreen: FullscreenSync::new(),
+            grab: MouseGrab::default(),
+            last: Instant::now(),
+            down: Vec::new(),
+            input: Input::default(),
+            focused: false,
+            held: (false, false),
+        }
+    }
+
+    fn open(&mut self, events: &ActiveEventLoop) -> Result<(), String> {
+        let window = events
+            .create_window(
+                Window::default_attributes()
+                    .with_title("Necrosis")
+                    .with_inner_size(LogicalSize::new(WIDTH as f64, HEIGHT as f64))
+                    .with_min_inner_size(LogicalSize::new(800.0, 450.0)),
+            )
+            .map_err(|e| format!("cannot open a window: {e}"))?;
+        let window = Arc::new(window);
+        self.gpu = Some(Gpu::for_window(window.clone())?);
+        self.window = Some(window);
+        Ok(())
+    }
+
+    fn fail(&mut self, events: &ActiveEventLoop, message: String) {
+        self.failure = Some(message);
+        events.exit();
+    }
+
+    fn start_sound(&mut self) {
+        if !self.pending.as_ref().is_some_and(|p| p.is_finished()) {
+            return;
+        }
+        let Some(thread) = self.pending.take() else {
+            return;
+        };
+        // The game is fully playable without sound, so this is not fatal.
+        self.stream = thread
+            .join()
+            .map_err(|_| "synthesis failed".to_string())
+            .and_then(|bank| start_audio(&mut self.app, bank))
+            .map_err(|e| eprintln!("warning: audio disabled: {e}"))
+            .ok();
+    }
+
+    fn key(&mut self, events: &ActiveEventLoop, key: Key, pressed: bool) {
+        if !pressed {
+            self.down.retain(|&k| k != key);
+            return;
+        }
+        if !self.down.contains(&key) {
+            self.down.push(key);
+        }
+        let held = |a: Key, b: Key| self.down.contains(&a) || self.down.contains(&b);
+        // Shortcuts with Cmd belong to the system, never to the game.
+        if !held(Key::LeftSuper, Key::RightSuper) {
+            self.input.pressed.push(key);
+        } else if key == Key::W {
+            events.exit();
+        } else if key == Key::F && held(Key::LeftCtrl, Key::RightCtrl) {
+            // The standard Mac full screen shortcut; F11 is taken by macOS.
+            self.input.pressed.push(Key::F11);
+        }
+    }
+
+    fn frame(&mut self) -> Result<(), String> {
+        let (Some(window), Some(gpu)) = (&self.window, &mut self.gpu) else {
+            return Ok(());
+        };
+        let dt = self.last.elapsed().as_secs_f32().min(0.05);
+        self.last = Instant::now();
+
+        let physical = window.inner_size();
+        let points = physical.to_logical::<f64>(window.scale_factor());
+        let size = platform::canvas_size((points.width as usize, points.height as usize));
+        if size != (self.canvas.w, self.canvas.h) {
+            self.canvas = Canvas::new(size.0, size.1);
+            self.app.view = self.canvas.size();
+        }
+
+        let mut input = std::mem::take(&mut self.input);
+        self.input.mouse = input.mouse;
+        let command = [Key::LeftSuper, Key::RightSuper]
+            .iter()
+            .any(|k| self.down.contains(k));
+        if !command {
+            input.down.clone_from(&self.down);
+        }
+        input.background = !self.focused;
+        (input.held_left, input.held_right) = self.held;
+        self.grab
+            .update(window, self.focused && self.app.wants_capture());
+        self.app.captured = self.grab.held();
+        if !self.app.captured {
+            input.look = (0.0, 0.0);
+        }
+        self.app.update(dt, &input);
+
+        let full = window.fullscreen().is_some();
+        match self.fullscreen.step(dt, self.app.fullscreen(), full) {
+            Fullscreen::Keep => {}
+            Fullscreen::Toggle => {
+                window.set_fullscreen((!full).then_some(winit::window::Fullscreen::Borderless(None)));
+            }
+            Fullscreen::Adopt(on) => self.app.set_fullscreen(on),
+        }
+
+        self.app.draw(&mut self.canvas);
+        gpu.show(
+            self.app.world().as_ref(),
+            &self.canvas,
+            (physical.width, physical.height),
+        )
+    }
+}
+
+impl ApplicationHandler for Session {
+    fn resumed(&mut self, events: &ActiveEventLoop) {
+        if self.window.is_none() {
+            if let Err(e) = self.open(events) {
+                self.fail(events, e);
+            }
+        }
+    }
+
+    fn window_event(&mut self, events: &ActiveEventLoop, _: WindowId, event: WindowEvent) {
+        match event {
+            WindowEvent::CloseRequested => events.exit(),
+            WindowEvent::Focused(on) => {
+                self.focused = on;
+                if !on {
+                    // Key releases now go to another app.
+                    self.down.clear();
+                    self.held = (false, false);
+                    self.input.focus_lost = true;
+                }
+            }
+            WindowEvent::KeyboardInput { event, .. } if !event.repeat => {
+                if let PhysicalKey::Code(code) = event.physical_key {
+                    if let Some(key) = platform::key(code) {
+                        self.key(events, key, event.state.is_pressed());
+                    }
+                }
+            }
+            WindowEvent::CursorMoved { position, .. } => {
+                if let Some(window) = &self.window {
+                    let size = window.inner_size();
+                    self.input.mouse = Some(platform::to_canvas(
+                        (position.x, position.y),
+                        (size.width as usize, size.height as usize),
+                        (self.canvas.w, self.canvas.h),
+                    ));
+                }
+            }
+            WindowEvent::CursorLeft { .. } => self.input.mouse = None,
+            WindowEvent::MouseInput { state, button, .. } => {
+                let down = state == ElementState::Pressed;
+                // The click that brings the window forward must not press a button.
+                let press = down && self.focused;
+                match button {
+                    MouseButton::Left => {
+                        self.input.left |= press;
+                        self.held.0 = press;
+                    }
+                    MouseButton::Right => {
+                        self.input.right |= press;
+                        self.held.1 = press;
+                    }
+                    _ => {}
+                }
+            }
+            WindowEvent::RedrawRequested => {
+                self.start_sound();
+                if let Err(e) = self.frame() {
+                    self.fail(events, e);
+                } else if self.app.quit {
+                    events.exit();
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn device_event(&mut self, _: &ActiveEventLoop, _: DeviceId, event: DeviceEvent) {
+        if let DeviceEvent::MouseMotion { delta } = event {
+            self.input.look.0 += delta.0 as f32;
+            self.input.look.1 += delta.1 as f32;
+        }
+    }
+
+    fn about_to_wait(&mut self, _: &ActiveEventLoop) {
+        if let Some(window) = &self.window {
+            window.request_redraw();
+        }
+    }
+
+    fn exiting(&mut self, _: &ActiveEventLoop) {
+        self.stream = None;
+        self.app.store.write();
+    }
 }
 
 fn play(args: &Args) -> Result<(), String> {
-    let store = match args.save.clone().or_else(save::default_path) {
-        Some(p) => Store::open(&p),
-        None => Store::memory(),
-    };
-    let mut app = App::new(store, fastrand::u64(..));
-    // Sound takes a moment to synthesize; the window does not wait for it.
-    let mut pending = (!args.no_audio).then(|| std::thread::spawn(Bank::synthesize));
-    let mut stream = None;
-
-    let mut window = open_window()?;
-    let native = NativeWindow::new(&window);
-    let mut fullscreen = FullscreenSync::new();
-    let mut canvas = Canvas::new(WIDTH, HEIGHT);
-    let mut grab = MouseGrab::default();
-    let mut last = std::time::Instant::now();
-    let (mut was_left, mut was_right, mut was_focused) = (false, false, false);
-    // Keys that were down when focus left. Their release goes to another app,
-    // so they are ignored until seen up again.
-    let mut stale: Vec<Key> = Vec::new();
-
-    while window.is_open() && !app.quit {
-        let dt = last.elapsed().as_secs_f32().min(0.05);
-        last = std::time::Instant::now();
-
-        if pending.as_ref().is_some_and(|p| p.is_finished()) {
-            // The game is fully playable without sound, so this is not fatal.
-            let started = pending
-                .take()
-                .map(|p| p.join().map_err(|_| "synthesis failed".to_string()));
-            stream = started.and_then(|bank| {
-                bank.and_then(|bank| start_audio(&mut app, bank))
-                    .map_err(|e| eprintln!("warning: audio disabled: {e}"))
-                    .ok()
-            });
-        }
-
-        native.fit();
-        let size = platform::canvas_size(native.size(&window));
-        if size != (canvas.w, canvas.h) {
-            canvas = Canvas::new(size.0, size.1);
-            app.view = canvas.size();
-        }
-        let focused = native.is_focused(&mut window);
-        let left = window.get_mouse_down(MouseButton::Left);
-        let right = window.get_mouse_down(MouseButton::Right);
-        let mut down = window.get_keys();
-        let mut pressed = window.get_keys_pressed(KeyRepeat::No);
-        if was_focused && !focused {
-            stale.clone_from(&down);
-        }
-        stale.retain(|k| down.contains(k));
-        down.retain(|k| !stale.contains(k));
-
-        // Shortcuts with Cmd belong to the system, never to the game.
-        let held = |a: Key, b: Key| down.contains(&a) || down.contains(&b);
-        if held(Key::LeftSuper, Key::RightSuper) {
-            // Cmd+Q and Cmd+W leave like any other Mac app.
-            if down.contains(&Key::Q) || down.contains(&Key::W) {
-                break;
-            }
-            // The standard Mac full screen shortcut; F11 is taken by macOS.
-            let toggle = held(Key::LeftCtrl, Key::RightCtrl) && pressed.contains(&Key::F);
-            down.clear();
-            pressed.clear();
-            if toggle {
-                pressed.push(Key::F11);
-            }
-        }
-
-        let mut input = Input {
-            down,
-            pressed,
-            mouse: native.cursor(&window).map(|c| platform::to_canvas(c, size)),
-            // The click that brings the window forward must not press a button.
-            left: left && !was_left && was_focused,
-            right: right && !was_right && was_focused,
-            look: (0.0, 0.0),
-            focus_lost: was_focused && !focused,
-            background: !focused,
-        };
-        (was_left, was_right, was_focused) = (left, right, focused);
-
-        let capture = focused && app.wants_capture();
-        input.look = grab.update(&mut window, &native, capture);
-        app.captured = grab.held();
-        app.update(dt, &input);
-        app.draw(&mut canvas);
-
-        match fullscreen.step(dt, app.fullscreen(), native.is_fullscreen()) {
-            Fullscreen::Keep => {}
-            Fullscreen::Toggle => native.toggle_fullscreen(),
-            Fullscreen::Adopt(on) => app.set_fullscreen(on),
-        }
-        window
-            .update_with_buffer(&canvas.px, canvas.w, canvas.h)
-            .map_err(|e| format!("cannot draw: {e}"))?;
-    }
-    drop(stream);
-    app.store.write();
-    match app.store.error {
+    let events = EventLoop::new().map_err(|e| format!("cannot start: {e}"))?;
+    let mut session = Session::new(args);
+    events
+        .run_app(&mut session)
+        .map_err(|e| format!("stopped: {e}"))?;
+    match session.failure.or(session.app.store.error) {
         Some(e) => Err(e),
         None => Ok(()),
     }

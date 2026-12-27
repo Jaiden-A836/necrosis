@@ -1,17 +1,25 @@
-//! Liminal Backrooms: game logic, software renderer and procedural audio.
+//! Necrosis: game logic, renderer and procedural audio.
 
 pub mod app;
 pub mod audio;
+pub mod body;
 pub mod campaign;
-pub mod entity;
+pub mod combat;
+pub mod enemy;
+pub mod game;
 pub mod gfx;
+pub mod gore;
+pub mod gpu;
+pub mod graft;
+pub mod inventory;
 pub mod level;
+pub mod mesh;
 pub mod player;
-pub mod render;
 pub mod save;
 pub mod scene;
 pub mod story;
 pub mod synth;
+pub mod texture;
 pub mod ui;
 
 /// Logical frame size.

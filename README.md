@@ -1,31 +1,30 @@
-# Liminal Backrooms
+# Necrosis
 
-First-person stealth horror in the Backrooms, drawn as ASCII through a CRT. You walk a
-black wood to a door that stands on its own, and go down six levels behind it. All graphics
-and sound are synthesized in code. Contains gore and sudden loud scares.
+First-person survival horror. You are Rick Hale, a night-shift paramedic, bitten in the first
+minute and somehow not turning. The dead at Saint Orsola hospital get back up, because
+something inside them is rebuilding them.
+
+Low-poly 3D with a retro filter and modern lighting. Every model, texture, sound and voice is
+made in code. Very gory, with sudden loud scares.
 
 ## Run
 
     cargo run --release
 
-Building needs a Rust toolchain (1.89 or newer). On Linux, ALSA and X11 development
-packages are also needed. Mouse capture and full screen are implemented for macOS.
+Building needs a Rust toolchain and a graphics card supported by wgpu. It is developed on
+macOS; Linux also needs the ALSA and X11 development packages.
 
-## Levels
+## Surviving
 
-Each level needs its objectives before the green door opens. Monsters start faster the
-deeper you are, and speed up with every objective you take.
+- **They get back up.** Enough damage only puts a host down. Finish it while it is open (knife,
+  stomp, a well-placed shot or fire), or it rises faster and changed.
+- **Some carry three Grafts.** All three have to break.
+- **Ammunition is short.** You cannot put down everything. Running is a real choice.
+- **Not every body is dead.** Some sit and wait, some play dead, some come through windows.
+  Board a window before it gives.
+- **Safe rooms** hold the item box and the save point. Nothing follows you in.
 
-| Level | Objective | Monster | Power | Weakness |
-| --- | --- | --- | --- | --- |
-| I, The Hum | 3 fuses | Listener | Hears everything; screams to catch movement | Blind; stand still, throw bottles |
-| II, The Baths | 4 valves | Drowned | Fast, and feels anyone standing in water | Slow and nearly blind on dry tile |
-| III, The Ward | 4 tapes | Nurse | Very fast; drains your battery when close | Cannot move while your light holds her |
-| IV, The Archive | 4 pages | Echo | Follows your footsteps; cannot be distracted | Never leaves your trail |
-| V, The Nest | burn 3 sacs | Mother | Charges; sees your light from far off | Turns slowly; a missed charge stuns her |
-| VI, The Roots | 5 lamps | Moth | Sees your light from anywhere and flies to it | Cannot find you in the dark |
-
-Three notes are hidden on each level; finding twelve of the eighteen changes the ending.
+The game has a prologue, six chapters, four bosses, a pursuer, seven choices and four endings.
 
 ## Controls
 
@@ -33,30 +32,41 @@ Three notes are hidden on each level; finding twelve of the eighteen changes the
 | --- | --- |
 | W A S D | Move |
 | Mouse, arrows | Look |
-| Shift | Sprint (uses stamina, loud) |
+| Right mouse or Alt | Aim |
+| Left mouse or Space | Fire, or swing the knife when not aiming |
+| R | Reload |
+| 1 to 5 | Knife, pistol, shotgun, magnum, flame launcher |
+| E | Take, read, open, board, finish a downed body, shove a staggered one |
+| Q | Turn around |
+| Shift | Run |
 | Ctrl (hold) or C (toggle) | Crouch (quiet) |
-| Alt | Hold breath |
-| E (hold on sacs) | Take, read, burn |
-| G or click | Throw a bottle |
-| F | Flashlight (battery runs down) |
-| M | Next soundtrack |
-| Space | Skip the opening |
-| Esc | Pause / back |
+| G, H | Firebomb, flash grenade |
+| V | Use a healing item |
+| F | Flashlight |
+| Tab | Case; skip a scene |
+| 1, 2 or click | Answer a choice |
+| Esc | Pause, back |
 | Cmd+Q, Cmd+W | Quit |
-| Ctrl+Cmd+F (or F11), green button | Full screen |
-| F1, then 1 / 2 | Cycle glyph ramp / palette |
+| Ctrl+Cmd+F (or F11) | Full screen |
 
-Menus also work with the arrow keys and Enter; Left/Right changes a setting.
+## Settings
+
+Volume, music, mouse speed, field of view, retro filter (Full, Light, Off), brightness, head
+movement, gore (Full, Reduced), subtitle size and full screen. A new game asks for Standard
+or Assisted difficulty.
 
 ## Options
 
     --no-audio          run without opening an audio device
     --save FILE         use this save file
-    --screenshot FILE   render headlessly to a PNG (with --scene NAME, --frames N, --size WxH)
+    --screenshot FILE   render without a window to a PNG (with --scene NAME, --frames N, --size WxH)
 
-Scenes: menu, settings, intro, walk, watcher, door, loading, game, entity, hunt, pause,
-death, gameover, escaped, baths, drowned, ward, nurse, archive, echo, nest, mother, roots,
-moth, note, ending, jumpscare.
+Scene names: menu, difficulty, prologue, card:N, chapter:N, safe:N (chapters 1 to 6), kind:N,
+down:N, sit:N (monsters), scene:N (story scenes), ending:N, fight, gore, window, strongbox,
+case, box, file, settings, pause, death.
 
-Level reached, notes, deaths, best full-run time and settings are saved in
-`~/Library/Application Support/liminal-backrooms/save.json`.
+The save is kept in `~/Library/Application Support/necrosis/save.json` on macOS.
+
+## License
+
+MIT

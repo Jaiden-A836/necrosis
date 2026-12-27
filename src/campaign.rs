@@ -1,333 +1,96 @@
-//! The six levels: floorplans, their monsters, objectives and story text.
+//! The six chapters: floorplans, what is in them and how they look.
+//!
+//! In a map, markers are matched in reading order with the chapter's lists: `e`
+//! with `foes`, `i` with `items`, `n` with `files`, `t` with `events`. Keys `a`,
+//! `c` and `j` open the doors `A`, `B` and `C`.
 
-use crate::entity::Kind;
+mod admissions;
+mod basement;
+mod labs;
+mod morgue;
+mod root;
+mod surgery;
+
+use crate::enemy::{Kind, Rest};
+use crate::inventory::Item;
+use crate::story::SceneId;
 use crate::synth::Surface;
+use crate::texture::Tex;
 
-/// `#` wall, `.` floor, `P` player, `E` monster, `X` exit, `L` pillar,
-/// `o` objective, `b` battery, `c` bottle, `n` note, `g` noisy floor,
-/// `h` corpse, `H` hanging body.
-pub struct Chapter {
-    pub name: &'static str,
-    pub monster: Kind,
-    pub grid: &'static [&'static str],
-    /// Shown on the card before the level.
-    pub briefing: [&'static str; 3],
-    /// What the player is told on arrival.
-    pub goal: &'static str,
-    /// Plural name of the objective, for the counter.
-    pub objective: &'static str,
-    pub prompt: &'static str,
-    /// Seconds the interact key must be held for an objective.
-    pub hold: f32,
-    /// How the monster works, shown on the card and after a death.
-    pub rule: &'static str,
-    pub notes: [&'static str; 3],
-    pub wall: [f32; 3],
-    pub floor: [f32; 3],
-    pub trim: [f32; 3],
-    /// Palette used while the player keeps the default phosphor.
-    pub palette: usize,
-    pub ambient: f32,
-    /// How quickly distance fades to black.
-    pub fog: f32,
-    /// What the floor and the noisy patches are made of.
-    pub surface: Surface,
-    pub hazard: Surface,
-    /// How much faster than usual the monster starts.
-    pub speed: f32,
-    /// Colour of the objective.
-    pub token: [f32; 3],
-    /// Trees instead of walls, and no ceiling.
-    pub outdoors: bool,
+/// A readable page.
+#[derive(Clone, Copy, Debug)]
+pub struct File {
+    pub title: &'static str,
+    pub text: &'static str,
 }
 
-pub const CHAPTERS: [Chapter; 6] = [
-    Chapter {
-        name: "I. THE HUM",
-        monster: Kind::Listener,
-        grid: &[
-            "###############",
-            "#P..#..n..#..o#",
-            "#.#.#.###.#.#.#",
-            "#c#...#h..#.#.#",
-            "#.#####.###.#.#",
-            "#...g.#..g..#b#",
-            "###.#.#####.#.#",
-            "#o..#..L..#...#",
-            "#.###..gg.###H#",
-            "#.#..h#.#..n#.#",
-            "#.#.###.###.#c#",
-            "#n#...#..o#...#",
-            "#.###.###.###.#",
-            "#..b..#...g..EX",
-            "###############",
-        ],
-        briefing: [
-            "Yellow rooms. Wet carpet. A light you cannot find.",
-            "A green door, sealed. A box beside it with empty sockets.",
-            "Something with no eyes is chewing.",
-        ],
-        goal: "FIND 3 FUSES. MAKE NO SOUND.",
-        objective: "FUSES",
-        prompt: "[E] TAKE FUSE",
-        hold: 0.0,
-        rule: "IT is blind. When it screams, do not move. Throw bottles.",
-        notes: [
-            "It counts you on the way down.",
-            "Stand still. It only hears what wants to leave.",
-            "You have written this before. Look at the hand.",
-        ],
-        wall: [0.79, 0.74, 0.37],
-        floor: [0.60, 0.55, 0.24],
-        trim: [0.36, 0.31, 0.14],
-        palette: 1,
-        ambient: 0.16,
-        fog: 0.02,
-        surface: Surface::Carpet,
-        hazard: Surface::Glass,
-        speed: 1.0,
-        token: [1.0, 0.78, 0.20],
-        outdoors: false,
-    },
-    Chapter {
-        name: "II. THE BATHS",
-        monster: Kind::Drowned,
-        grid: &[
-            "###################",
-            "#P#..gg.ng#.gg.gng#",
-            "#.###.#.#g#.###.#g#",
-            "#.g.#b#.g.g.gg.g#.#",
-            "###g#.#g####o#g.#g#",
-            "#.#.#g#.gh#...gg..#",
-            "#.#o###g#.#g#g###.#",
-            "#.#.g.gL#..g#..ggn#",
-            "#g#.#.####.c#g#####",
-            "#g...b#.....#.#.g.#",
-            "#c###gg.#o#g#.#b#.#",
-            "#...#g#g#g..#.#...#",
-            "###.#g#..g###L#.###",
-            "#ggo#ggL#..c.ggE.X#",
-            "###################",
-        ],
-        briefing: [
-            "Tiled halls. Black water lying perfectly still.",
-            "Four valves will drain the way out.",
-            "Do not let your feet tell it where you are.",
-        ],
-        goal: "OPEN 4 VALVES. STAY ON DRY TILE.",
-        objective: "VALVES",
-        prompt: "HOLD [E] TO TURN THE VALVE",
-        hold: 1.2,
-        rule: "In water it is fast and feels you. On dry tile it is nearly blind.",
-        notes: [
-            "The water keeps the shape of everyone who stood in it.",
-            "It cannot hold you on dry ground.",
-            "Two of you went in. One is still counting.",
-        ],
-        wall: [0.45, 0.66, 0.66],
-        floor: [0.30, 0.45, 0.47],
-        trim: [0.14, 0.24, 0.26],
-        palette: 4,
-        ambient: 0.13,
-        fog: 0.035,
-        surface: Surface::Tile,
-        hazard: Surface::Water,
-        speed: 1.04,
-        token: [1.0, 0.30, 0.20],
-        outdoors: false,
-    },
-    Chapter {
-        name: "III. THE WARD",
-        monster: Kind::Nurse,
-        grid: &[
-            "#################",
-            "#P....#...H...#o#",
-            "#.###.#.#####.#.#",
-            "#.#b..#.#n..#...#",
-            "#.#.###.#.#.###.#",
-            "#...#h....#...#.#",
-            "###.#.##L##.#.#c#",
-            "#o..#.#ggg#.#...#",
-            "#.###.#ggg#.###.#",
-            "#.#n..##.##...#.#",
-            "#.#.#o....b.#.#.#",
-            "#.c.#.###.###.#.#",
-            "#.###.#o..#n..#.#",
-            "#..b..#.#...#.EX#",
-            "#################",
-        ],
-        briefing: [
-            "Rows of beds. Sheets tied down over nothing.",
-            "Four tapes hold the code to the service door.",
-            "She only moves in the dark you are not looking at.",
-        ],
-        goal: "TAKE 4 TAPES. KEEP YOUR LIGHT ON HER.",
-        objective: "TAPES",
-        prompt: "[E] TAKE TAPE",
-        hold: 0.0,
-        rule: "She cannot move while your light holds her. Save the battery.",
-        notes: [
-            "Patient insists the trees followed them indoors.",
-            "Do not blink for her. She takes it as permission.",
-            "Discharge: never. Reason: not yet empty.",
-        ],
-        wall: [0.72, 0.78, 0.80],
-        floor: [0.36, 0.44, 0.46],
-        trim: [0.42, 0.05, 0.04],
-        palette: 4,
-        ambient: 0.12,
-        fog: 0.035,
-        surface: Surface::Tile,
-        hazard: Surface::Water,
-        speed: 1.08,
-        token: [0.85, 0.90, 0.95],
-        outdoors: false,
-    },
-    Chapter {
-        name: "IV. THE ARCHIVE",
-        monster: Kind::Echo,
-        grid: &[
-            "###################",
-            "#P#..L...b..g..o..#",
-            "#.#.#...###.####..#",
-            "#..c.g..#...#.....#",
-            "#######b....#.#.#.#",
-            "#.....#...#.#.c...#",
-            "#.#########o###.#.#",
-            "#.b..g..L.#..h..#n#",
-            "#.#####...#####g#.#",
-            "#.....n.#...#...g.#",
-            "#.###.#.#...#.#.#.#",
-            "#...#...#...#.#n.g#",
-            "###o..#.#####.###.#",
-            "#...#.#...o.#....g#",
-            "#.###......g#.#####",
-            "#c....#h..#..H.E.X#",
-            "###################",
-        ],
-        briefing: [
-            "Shelves to the ceiling. Every folder is thin.",
-            "Four pages have your name. Take them back.",
-            "Behind you, someone is walking exactly where you walked.",
-        ],
-        goal: "TAKE 4 PAGES. NEVER CROSS YOUR OWN PATH.",
-        objective: "PAGES",
-        prompt: "[E] TAKE PAGE",
-        hold: 0.0,
-        rule: "It follows your footsteps and never leaves them. Keep moving. Do not double back.",
-        notes: [
-            "Every page is your name. The dates are tomorrow.",
-            "You are not finished walking behind yourself.",
-            "Visitor returned. Visitor returned. Visitor",
-        ],
-        wall: [0.34, 0.24, 0.16],
-        floor: [0.22, 0.17, 0.12],
-        trim: [0.55, 0.45, 0.28],
-        palette: 2,
-        ambient: 0.2,
-        fog: 0.045,
-        surface: Surface::Carpet,
-        hazard: Surface::Glass,
-        speed: 1.12,
-        token: [0.95, 0.92, 0.80],
-        outdoors: false,
-    },
-    Chapter {
-        name: "V. THE NEST",
-        monster: Kind::Mother,
-        grid: &[
-            "###################",
-            "#P....#.....#....o#",
-            "#.##..#.###.#.###.#",
-            "#.#b.....n..#.#h..#",
-            "#.#.###.###...#.#.#",
-            "#...#.....#.###.#.#",
-            "###...#L#.......#c#",
-            "#o..#.....#.#.#...#",
-            "#.#.###.#.#.#.###.#",
-            "#.#n....#...#...#.#",
-            "#.#####.###.###.#.#",
-            "#...c.#..b..#n....#",
-            "#.###...###...###.#",
-            "#..H..#..o....#.EX#",
-            "###################",
-        ],
-        briefing: [
-            "The walls are warm. The floor gives.",
-            "Three sacs are breathing. One of them breathes like you.",
-            "She is patient, and she only runs in straight lines.",
-        ],
-        goal: "BURN 3 SACS.",
-        objective: "SACS",
-        prompt: "HOLD [E] TO BURN THE SAC",
-        hold: 1.8,
-        rule: "She charges straight. Turn a corner and she stuns herself. Light draws her.",
-        notes: [
-            "She does not keep them. She makes them again.",
-            "Some of hers come out holding a torch.",
-            "If one has your face, do not help it.",
-        ],
-        wall: [0.52, 0.12, 0.10],
-        floor: [0.34, 0.07, 0.07],
-        trim: [0.70, 0.55, 0.45],
-        palette: 5,
-        ambient: 0.17,
-        fog: 0.03,
-        surface: Surface::Flesh,
-        hazard: Surface::Water,
-        speed: 1.14,
-        token: [0.55, 0.03, 0.02],
-        outdoors: false,
-    },
-    Chapter {
-        name: "VI. THE ROOTS",
-        monster: Kind::Moth,
-        grid: &[
-            "#####################",
-            "#P#..H...n.........H#",
-            "#.#.###.#######o#####",
-            "#.#...#c#......g....#",
-            "#.#####.#.#####.#h#.#",
-            "#....n#.....n.......#",
-            "#####.#.#.###.###.#o#",
-            "#..h#gg...........#.#",
-            "#...#.#.#o####...c#.#",
-            "#b#.#.#...#.#.b...#.#",
-            "#.#.#.#.#.g.#.###.#.#",
-            "#.#.H.#.#.#.....#.Hg#",
-            "#.#.#####.###.#h##.##",
-            "#.#...c.....o...g...#",
-            "#.#o#...####..#.#.###",
-            "#.....#gb.....#..E.X#",
-            "#####################",
-        ],
-        briefing: [
-            "The wood again. Under it, this time.",
-            "Five cold lamps mark the way back up.",
-            "Something above the branches is looking for a light.",
-        ],
-        goal: "LIGHT 5 LAMPS. THEN HIDE YOUR OWN.",
-        objective: "LAMPS",
-        prompt: "HOLD [E] TO LIGHT THE LAMP",
-        hold: 1.5,
-        rule: "It sees only light. Switch yours off and it loses you.",
-        notes: [
-            "The lamps were put out so you would stop coming back.",
-            "It cannot find what does not shine.",
-            "You were the door. You were always the door.",
-        ],
-        wall: [0.17, 0.14, 0.12],
-        floor: [0.13, 0.11, 0.08],
-        trim: [0.10, 0.08, 0.06],
-        palette: 4,
-        ambient: 0.1,
-        fog: 0.06,
-        surface: Surface::Earth,
-        hazard: Surface::Water,
-        speed: 1.18,
-        token: [1.0, 0.85, 0.40],
-        outdoors: true,
-    },
+/// Something that happens when the player reaches a spot.
+#[derive(Clone, Copy, Debug)]
+pub enum Trigger {
+    Scene(SceneId),
+    /// Rick says something to himself.
+    Think(&'static str),
+}
+
+/// What a place is built from and how its light falls.
+#[derive(Clone, Copy, Debug)]
+pub struct Theme {
+    pub wall: Tex,
+    pub wall_tint: [f32; 3],
+    /// Lower part of the walls.
+    pub dado: Tex,
+    pub dado_tint: [f32; 3],
+    pub floor: Tex,
+    pub floor_tint: [f32; 3],
+    pub ceiling_tint: [f32; 3],
+    pub lamp: [f32; 3],
+    pub fog: [f32; 3],
+    pub thickness: f32,
+    pub ambient: [f32; 3],
+    pub grade: [f32; 3],
+    pub surface: Surface,
+    /// How bloody the walls and floors are, 0 to 1.
+    pub gore: f32,
+}
+
+/// A combination safe; its code is written in one of the chapter's files.
+#[derive(Clone, Copy, Debug)]
+pub struct Safe {
+    pub code: [u8; 3],
+    pub loot: &'static [(Item, u32)],
+}
+
+#[derive(Debug)]
+pub struct Chapter {
+    pub safe: Option<Safe>,
+    pub name: &'static str,
+    pub place: &'static str,
+    pub grid: &'static [&'static str],
+    /// Shown on the card before the chapter.
+    pub briefing: [&'static str; 3],
+    pub goal: &'static str,
+    pub foes: &'static [(Kind, Rest)],
+    pub items: &'static [(Item, u32)],
+    pub files: &'static [File],
+    pub events: &'static [Trigger],
+    /// Names of the keys for doors `A`, `B` and `C`.
+    pub keys: [&'static str; 3],
+    /// Its death opens the way out.
+    pub boss: Option<Kind>,
+    /// Played on arrival.
+    pub opening: Option<SceneId>,
+    /// Played at the way out, before the chapter ends.
+    pub closing: Option<SceneId>,
+    pub theme: Theme,
+}
+
+pub const CHAPTERS: [&Chapter; 6] = [
+    &admissions::CHAPTER,
+    &surgery::CHAPTER,
+    &basement::CHAPTER,
+    &morgue::CHAPTER,
+    &labs::CHAPTER,
+    &root::CHAPTER,
 ];
 
 #[cfg(test)]
@@ -335,27 +98,102 @@ mod tests {
     use super::*;
     use crate::level::Level;
 
+    fn marks(level: &Level, sign: u8) -> Vec<(i32, i32)> {
+        level
+            .markers
+            .iter()
+            .filter(|m| m.sign == sign)
+            .map(|m| m.cell)
+            .collect()
+    }
+
     #[test]
-    fn every_level_can_be_finished() {
-        for chapter in &CHAPTERS {
-            assert!(chapter
-                .grid
-                .iter()
-                .all(|r| r.len() == chapter.grid[0].len()));
-            let level = Level::new(chapter.grid);
-            assert_ne!(level.exit, (0.0, 0.0), "{}", chapter.name);
-            let notes = level
+    fn every_marker_has_an_entry_and_rows_are_even() {
+        for c in CHAPTERS {
+            let level = Level::new(c.grid);
+            assert!(c.grid.iter().all(|r| r.len() == c.grid[0].len()), "{}", c.name);
+            for (sign, len) in [
+                (b'e', c.foes.len()),
+                (b'i', c.items.len()),
+                (b'n', c.files.len()),
+                (b't', c.events.len()),
+            ] {
+                assert_eq!(marks(&level, sign).len(), len, "{} {}", c.name, sign as char);
+            }
+            if let Some(boss) = c.boss {
+                assert_eq!(c.foes.iter().filter(|f| f.0 == boss).count(), 1);
+            }
+        }
+    }
+
+    #[test]
+    fn each_key_is_reachable_and_so_is_everything_else() {
+        for c in CHAPTERS {
+            let level = Level::new(c.grid);
+            let mut keys = [false; 3];
+            loop {
+                let cells = level.reachable(level.start, &keys);
+                let mut found = false;
+                for (k, sign) in (*b"acj").into_iter().enumerate() {
+                    if !keys[k] && marks(&level, sign).iter().any(|m| cells.contains(m)) {
+                        keys[k] = true;
+                        found = true;
+                    }
+                }
+                if !found {
+                    break;
+                }
+            }
+            for door in &level.doors {
+                if let Some(k) = door.lock {
+                    assert!(keys[k], "{}: key {k} cannot be reached", c.name);
+                }
+            }
+            let cells = level.reachable(level.start, &keys);
+            assert!(cells.contains(&level.cell(level.exit)), "{}: exit", c.name);
+            for m in &level.markers {
+                if matches!(m.sign, b'e' | b'i' | b'n' | b't') {
+                    assert!(cells.contains(&m.cell), "{}: {:?}", c.name, m);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn ammunition_covers_most_of_each_chapter() {
+        for c in CHAPTERS {
+            let need: f32 = c.foes.iter().map(|f| f.0.spec().health).sum();
+            let found: f32 = c
                 .items
                 .iter()
-                .filter(|i| i.kind == crate::level::Item::Note);
-            assert_eq!(notes.count(), 3, "{}", chapter.name);
-            let targets = level.items.iter().map(|i| i.pos).chain([level.exit]);
-            for target in targets {
-                assert!(
-                    !level.find_path(level.player_spawn, target).is_empty(),
-                    "{} {target:?}",
-                    chapter.name
-                );
+                .map(|&(item, n)| {
+                    n as f32
+                        * match item {
+                            Item::PistolAmmo => 24.0,
+                            Item::Shells => 90.0,
+                            Item::MagnumAmmo => 110.0,
+                            Item::Fuel => 6.0,
+                            Item::Firebomb => 120.0,
+                            Item::Powder => 14.0 * 24.0,
+                            _ => 0.0,
+                        }
+                })
+                .sum();
+            assert!(found >= need * 0.7, "{}: {found} for {need}", c.name);
+            assert!(found <= need * 2.5, "{}: too much, {found} for {need}", c.name);
+        }
+    }
+
+    #[test]
+    fn every_chapter_has_a_safe_room() {
+        for c in CHAPTERS {
+            let level = Level::new(c.grid);
+            let save = marks(&level, b'$');
+            assert_eq!(save.len(), 1, "{}", c.name);
+            assert!(level.is_safe(level.center(save[0])));
+            assert!(!level.is_safe(level.start), "{}", c.name);
+            for m in level.markers.iter().filter(|m| m.sign == b'e') {
+                assert!(!level.is_safe(m.at), "{}", c.name);
             }
         }
     }
