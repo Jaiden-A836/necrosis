@@ -322,7 +322,8 @@ impl Kind {
             [0.72, 0.66, 0.54],
             [0.50, 0.52, 0.48],
         ];
-        l.skin.tint *= glam::Vec3::from_array(pallor[seed as usize % pallor.len()]);
+        // Grey and bloodless, and dark enough not to flare in the torch.
+        l.skin.tint *= glam::Vec3::from_array(pallor[seed as usize % pallor.len()]) * 0.74;
         let gown = Skin::new(Tex::Gown, [0.62, 0.62, 0.6]).span(0.6);
         let flesh = Skin::new(Tex::Flesh, [0.85, 0.75, 0.70])
             .gloss(0.35)
