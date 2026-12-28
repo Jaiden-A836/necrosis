@@ -96,6 +96,17 @@ impl App {
                 self.show(Screen::Playing);
                 self.goal_time = 0.0;
             }
+            "feet" => {
+                let mut g = self.showroom();
+                g.player.pitch = -1.25;
+                if number > 0 {
+                    g.kick = crate::game::KICK_SECS * 0.5;
+                    g.player.pitch = -0.4;
+                }
+                self.start(g);
+                self.show(Screen::Playing);
+                self.goal_time = 0.0;
+            }
             "fight" | "gore" => {
                 let mut g = self.showroom();
                 for (i, kind) in [

@@ -42,6 +42,35 @@ fn wrap(text: &str, width: usize) -> Vec<String> {
 }
 
 /// Darkens or reddens the edges of the picture.
+/// Blood flung onto the glass, gathered toward the sides.
+fn spatter(c: &mut Canvas, strength: f32) {
+    let (w, h) = (c.w as i32, c.h as i32);
+    let mut rng = fastrand::Rng::with_seed(0x626c6f6f64);
+    let dot = |c: &mut Canvas, x: i32, y: i32, r: i32, a: f32| {
+        for dy in -r..=r {
+            let half = ((r * r - dy * dy) as f32).sqrt() as i32;
+            for dx in -half..=half {
+                c.blend(x + dx, y + dy, BLOOD, a);
+            }
+        }
+    };
+    for i in 0..11 {
+        let x = rng.i32(0..w / 5);
+        let x = if i % 2 == 0 { x } else { w - 1 - x };
+        let y = rng.i32(0..h);
+        let r = rng.i32(2..h / 60 + 3);
+        // A ragged blot: a few overlapping drops, then flecks flung off it.
+        for _ in 0..5 {
+            let (dx, dy) = (rng.i32(-r..=r), rng.i32(-r..=r));
+            dot(c, x + dx, y + dy, rng.i32(1..=r), strength * 0.3);
+        }
+        for _ in 0..14 {
+            let (dx, dy) = (rng.i32(-r * 5..=r * 5), rng.i32(-r * 5..=r * 5));
+            dot(c, x + dx, y + dy, rng.i32(0..=2), strength * 0.55);
+        }
+    }
+}
+
 fn edges(c: &mut Canvas, color: u32, strength: f32) {
     let (w, h) = c.size();
     let depth = h / 5;
@@ -240,7 +269,7 @@ impl App {
             let keys = [
                 "WASD move    Shift run    C crouch    Q turn round    F torch",
                 "Right mouse aim    Left mouse fire    R reload",
-                "1-5 weapons    E use, finish, kick    Tab case    V heal    G firebomb    H flash",
+                "1-5 weapons    X knife    E use, finish, kick    Tab case    V heal    G firebomb    H flash",
             ];
             for (i, line) in keys.iter().enumerate() {
                 ui::center(c, w / 2, h - 100 + i as i32 * 22, line, SMALL, DIM);
@@ -310,6 +339,22 @@ impl App {
             // The Graft hearing another of its kind.
             let beat = (self.time * (3.0 + g.pulse * 5.0)).sin().max(0.0).powi(6);
             edges(c, rgb(120, 0, 40), g.pulse * beat * 0.8);
+        }
+        if g.face_blood > 0.0 {
+            spatter(c, g.face_blood.min(1.0));
+        }
+        if g.marker > 0.0 {
+            // Four strokes where the blow landed; red and longer if it felled.
+            let (colour, long) = if g.felled { (BLOOD, 11) } else { (BONE, 7) };
+            for (dx, dy) in [(1, 1), (-1, 1), (1, -1), (-1, -1)] {
+                c.line(
+                    w / 2 + dx * 5,
+                    h / 2 + dy * 5,
+                    w / 2 + dx * (5 + long),
+                    h / 2 + dy * (5 + long),
+                    colour,
+                );
+            }
         }
         if p.aiming && g.weapon != Weapon::Knife {
             let gap = 6 + (g.recoil * 14.0) as i32;
