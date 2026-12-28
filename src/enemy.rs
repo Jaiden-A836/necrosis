@@ -5,6 +5,7 @@ pub mod kinds;
 use crate::body::{self, Part, Plan, Pose, Segment, Stance};
 use crate::graft::{self, Outcome, Wounds};
 use crate::level::{ahead, dist, heading, Level, Point};
+use crate::ragdoll::Ragdoll;
 use glam::Vec3;
 pub use kinds::{Kind, Spec};
 use std::f32::consts::{PI, TAU};
@@ -68,6 +69,21 @@ pub enum Event {
     Shed,
 }
 
+/// How much more an infected takes than its chart says.
+const TOUGHNESS: f32 = 1.6;
+/// How much faster they come on, and how much harder they hit.
+const HASTE: f32 = 1.12;
+const FEROCITY: f32 = 1.3;
+
+/// Seconds from the start of a swing to the blow.
+fn strike_at(boss: bool) -> f32 {
+    if boss {
+        0.6
+    } else {
+        0.48
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct Enemy {
     pub kind: Kind,
@@ -92,6 +108,15 @@ pub struct Enemy {
     pub awake: bool,
     speed_now: f32,
     pub visible: bool,
+    /// Jolt left from the last hit, 1 falling to 0, and the side it came from.
+    pub flinch: f32,
+    pub flinch_side: f32,
+    /// Seconds it is held still so that a blow reads.
+    pub hitstop: f32,
+    /// How it was last struck, to throw the body the right way.
+    pub blow: Vec3,
+    /// The body once it has gone limp.
+    ragdoll: Option<Box<Ragdoll>>,
 }
 
 impl Enemy {
@@ -103,7 +128,7 @@ impl Enemy {
             yaw: (seed % 8) as f32 * TAU / 8.0,
             mode: Mode::Rest,
             rest,
-            wounds: Wounds::new(spec.health, spec.grafts),
+            wounds: Wounds::new(spec.health * TOUGHNESS, spec.grafts),
             seed,
             timer: 0.0,
             phase: seed as f32,
@@ -117,6 +142,11 @@ impl Enemy {
             awake: false,
             speed_now: 0.0,
             visible: false,
+            flinch: 0.0,
+            flinch_side: 0.0,
+            hitstop: 0.0,
+            blow: Vec3::ZERO,
+            ragdoll: None,
         }
     }
 
@@ -290,12 +320,20 @@ impl Enemy {
         rng: &mut fastrand::Rng,
         out: &mut Vec<Event>,
     ) {
+        if self.hitstop > 0.0 {
+            self.hitstop -= dt;
+            return;
+        }
+        self.flinch = (self.flinch - dt * 4.0).max(0.0);
         self.timer += dt;
         self.cooldown = (self.cooldown - dt).max(0.0);
         self.ability = (self.ability - dt).max(0.0);
         self.repath = (self.repath - dt).max(0.0);
         self.speed_now = 0.0;
         let spec = self.kind.spec();
+        if matches!(self.mode, Mode::Down | Mode::Dead) {
+            self.fall(dt, s, level);
+        }
         match self.mode {
             Mode::Dead => return,
             Mode::Down => {
@@ -315,6 +353,7 @@ impl Enemy {
             }
             Mode::Rising => {
                 if self.timer > 1.4 {
+                    self.ragdoll = None;
                     self.awake = true;
                     self.enter(Mode::Chase);
                 }
@@ -330,9 +369,10 @@ impl Enemy {
             _ => {}
         }
         if spec.traits.heals && self.wounds.down.is_none() {
-            self.wounds.health = (self.wounds.health + dt * 5.0).min(spec.health);
+            self.wounds.health = (self.wounds.health + dt * 8.0).min(spec.health * TOUGHNESS);
         }
-        self.phase += dt * 1.2;
+        // Hunting ones breathe, shake and claw faster.
+        self.phase += dt * if self.threat() { 2.2 } else { 1.2 };
         let d = dist(self.pos, s.pos);
         match self.mode {
             Mode::Rest | Mode::Search => {
@@ -395,7 +435,7 @@ impl Enemy {
                     self.yaw = heading(self.pos, s.pos);
                     self.enter(Mode::Leap);
                 } else {
-                    let mut speed = spec.run * self.wounds.speed();
+                    let mut speed = spec.run * HASTE * self.wounds.speed();
                     if self.wounds.crippled() {
                         speed *= 0.35;
                     }
@@ -440,17 +480,25 @@ impl Enemy {
             }
             Mode::Attack => {
                 self.turn(heading(self.pos, s.pos), dt * 5.0);
-                let strike = if spec.traits.boss { 0.6 } else { 0.48 };
+                let strike = strike_at(spec.traits.boss);
+                // It throws itself in as it swings, so backing away a step is not enough.
+                if self.timer > strike * 0.7
+                    && self.timer < strike
+                    && dist(self.pos, s.pos) > spec.reach * 0.6
+                {
+                    self.travel(dt, s.pos, 3.2, level, out);
+                }
                 if self.timer - dt < strike && self.timer >= strike {
                     let near = dist(self.pos, s.pos) < spec.reach + 0.35;
                     if near && !s.safe && level.line_of_sight(self.pos, s.pos) {
-                        let power = spec.damage * (1.0 + 0.15 * f32::from(self.wounds.stage));
+                        let power =
+                            spec.damage * FEROCITY * (1.0 + 0.15 * f32::from(self.wounds.stage));
                         let weak = if self.wounds.arm_gone(0) && self.wounds.arm_gone(1) {
                             0.4
                         } else {
                             1.0
                         };
-                        let grabs = spec.traits.grabs || rng.f32() < 0.22 && spec.radius < 0.5;
+                        let grabs = spec.traits.grabs || rng.f32() < 0.3 && spec.radius < 0.5;
                         out.push(if grabs {
                             Event::Grab(power * weak)
                         } else {
@@ -465,7 +513,7 @@ impl Enemy {
                     }
                 }
                 if self.timer > 1.0 {
-                    self.cooldown = 0.7;
+                    self.cooldown = 0.45;
                     self.enter(Mode::Chase);
                 }
             }
@@ -478,7 +526,7 @@ impl Enemy {
                     self.pos = next;
                     self.speed_now = 9.0;
                     if dist(self.pos, s.pos) < spec.reach && !s.safe {
-                        out.push(Event::Strike(spec.damage));
+                        out.push(Event::Strike(spec.damage * FEROCITY));
                         self.cooldown = 1.6;
                         self.enter(Mode::Chase);
                     } else if self.timer > 1.0 || moved < step * 0.5 {
@@ -488,6 +536,31 @@ impl Enemy {
                 }
             }
             Mode::Stagger | Mode::Down | Mode::Rising | Mode::Dead => {}
+        }
+    }
+
+    /// Lets a dropped body go limp. Only the four-limbed and two-legged do;
+    /// swarms and bosses keep their shape.
+    fn fall(&mut self, dt: f32, s: &Sense, level: &Level) {
+        if self.ragdoll.is_none() {
+            let look = self.kind.look(self.seed);
+            // One loaded from a save is already lying where it was.
+            let fresh = self.timer < 1.0 && self.rest != Rest::PlayDead;
+            if !fresh || !matches!(look.plan, Plan::Upright | Plan::Quad) {
+                return;
+            }
+            // Taken as it stood: down, but not yet begun to fall, so that any
+            // growth it shows once down is already on it.
+            let (mode, timer) = (self.mode, self.timer);
+            (self.mode, self.timer) = (Mode::Down, 0.0);
+            let standing = self.body();
+            (self.mode, self.timer) = (mode, timer);
+            let throw = self.blow.normalize_or_zero() * 2.4;
+            self.ragdoll = Some(Box::new(Ragdoll::new(&standing, throw)));
+        }
+        if let Some(r) = &mut self.ragdoll {
+            r.step(dt, level, Some(s.pos));
+            self.pos = level.collide(r.centre(), 0.3);
         }
     }
 
@@ -570,9 +643,11 @@ impl Enemy {
         let mut pose = Pose::new(at, self.yaw, stance);
         pose.phase = self.phase;
         pose.fall = match self.mode {
-            Mode::Down => (self.timer * 2.6).min(1.0),
-            Mode::Dead => (self.timer * 2.6)
+            // Slow to give way, then dropping.
+            Mode::Down => (self.timer * 2.2).min(1.0).powi(2),
+            Mode::Dead => (self.timer * 2.2)
                 .min(1.0)
+                .powi(2)
                 .max(f32::from(self.rest == Rest::PlayDead && !self.awake)),
             Mode::Rising => 1.0 - (self.timer / 1.3).min(1.0),
             _ => 0.0,
@@ -595,12 +670,25 @@ impl Enemy {
         } else {
             (self.phase * 7.0 + self.seed as f32).sin().powi(9)
         };
+        pose.variant = self.seed;
+        pose.menace = self.threat();
+        pose.flinch = self.flinch;
+        pose.flinch_side = self.flinch_side;
+        pose.act = match self.mode {
+            Mode::Attack => (self.timer / strike_at(self.kind.spec().traits.boss) * 0.5).min(1.0),
+            Mode::Leap => 0.45,
+            _ => 0.0,
+        };
+        // Half of them pitch forward when they drop.
+        pose.prone = self.seed % 2 == 1
+            && self.rest != Rest::PlayDead
+            && matches!(self.mode, Mode::Down | Mode::Dead | Mode::Rising);
         pose.head_gone = self.wounds.head_gone();
         pose.arm_gone = [self.wounds.arm_gone(0), self.wounds.arm_gone(1)];
         pose.leg_gone = [self.wounds.leg_gone(0), self.wounds.leg_gone(1)];
         pose.grafts = self.wounds.grafts.map(|g| g.map(|h| h > 0.0));
         // A downed host shows its parasite.
-        if self.mode == Mode::Down && pose.grafts[0].is_none() {
+        if matches!(self.mode, Mode::Down | Mode::Rising) && pose.grafts[0].is_none() {
             pose.grafts[0] = Some(true);
         }
         pose
@@ -611,6 +699,38 @@ impl Enemy {
         if self.hidden() {
             return Vec::new();
         }
+        if let Some(limp) = &self.ragdoll {
+            let mut body = limp.segments();
+            if self.mode == Mode::Down {
+                // It stirs before it gets up.
+                let left = self.wounds.down.unwrap_or(0.0);
+                if left < graft::RISE_WARNING {
+                    for (i, s) in body.iter_mut().enumerate() {
+                        let j = Vec3::Y * ((self.timer * 31.0 + i as f32).sin().abs() * 0.035);
+                        s.a += j;
+                        s.b += j;
+                    }
+                }
+            }
+            if self.mode == Mode::Rising {
+                // Drawn up from where it lay into its own shape again.
+                let k = (self.timer / 1.4).clamp(0.0, 1.0);
+                let posed = self.posed_body();
+                if posed.len() == body.len() {
+                    for (s, to) in body.iter_mut().zip(posed) {
+                        s.a = s.a.lerp(to.a, k);
+                        s.b = s.b.lerp(to.b, k);
+                    }
+                } else {
+                    return posed;
+                }
+            }
+            return body;
+        }
+        self.posed_body()
+    }
+
+    fn posed_body(&self) -> Vec<Segment> {
         let mut look = self.kind.look(self.seed);
         // Each time it rises it has changed.
         if self.wounds.stage >= 1 && look.plan == Plan::Upright {

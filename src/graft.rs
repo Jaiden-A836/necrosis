@@ -18,6 +18,9 @@ const STAGE_SPEED: f32 = 0.22;
 /// Health of one Graft that shows as a growth.
 pub const GRAFT_HEALTH: f32 = 55.0;
 
+/// Stopping power that has to build up before a host reels.
+const STAGGER_AT: f32 = 60.0;
+
 /// What a hit did.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Outcome {
@@ -163,7 +166,7 @@ impl Wounds {
             self.down = Some(RISE_MIN);
             self.stagger = 0.0;
             Outcome::Down
-        } else if self.stagger >= 40.0 {
+        } else if self.stagger >= STAGGER_AT {
             self.stagger = 0.0;
             Outcome::Stagger
         } else {

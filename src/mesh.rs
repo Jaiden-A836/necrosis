@@ -5,6 +5,9 @@ use bytemuck::{Pod, Zeroable};
 use glam::{Mat3, Mat4, Vec2, Vec3};
 use std::f32::consts::TAU;
 
+/// Set in a vertex's layer when the surface is blended over what is behind it.
+pub const DECAL: u32 = 0x100;
+
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Pod, Zeroable)]
 pub struct Vertex {
@@ -141,10 +144,17 @@ impl Mesh {
     pub fn decal(&mut self, corner: Vec3, u: Vec3, v: Vec3, skin: Skin) {
         let normal = u.cross(v).normalize_or_zero();
         let base = self.vertices.len() as u32;
+        // Textures whose alpha is opacity are blended on in their own pass.
+        let mark = if skin.tex as u32 >= Tex::Blood as u32 {
+            DECAL
+        } else {
+            0
+        };
         for (a, b) in [(0.0, 0.0), (1.0, 0.0), (1.0, 1.0), (0.0, 1.0)] {
             let uv = Vec2::new(a, 1.0 - b);
-            self.vertices
-                .push(skin.vertex(corner + u * a + v * b, normal, uv));
+            let mut vertex = skin.vertex(corner + u * a + v * b, normal, uv);
+            vertex.layer |= mark;
+            self.vertices.push(vertex);
         }
         self.indices
             .extend([0, 1, 2, 0, 2, 3].map(|i: u32| i + base));

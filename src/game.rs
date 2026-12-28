@@ -28,6 +28,11 @@ use std::sync::Arc;
 /// Seconds allowed to get out at the very end.
 /// How much wider a shot scatters without aiming.
 const HIP_SPREAD: f32 = 2.0;
+/// Seconds a knife swing lasts, and when in it the blade lands.
+pub const SWING_SECS: f32 = 0.4;
+const CONTACT_SECS: f32 = 0.13;
+pub const KICK_SECS: f32 = 0.45;
+pub const TOSS_SECS: f32 = 0.4;
 const ESCAPE_SECS: f32 = 75.0;
 
 /// What the player is asking for this frame.
@@ -42,6 +47,8 @@ pub struct Commands {
     pub turn: (f32, f32),
     /// The trigger was pulled this frame.
     pub fire: bool,
+    /// A quick cut with the knife, whatever is in hand.
+    pub knife: bool,
     /// The trigger is held.
     pub firing: bool,
     pub reload: bool,
@@ -142,6 +149,23 @@ pub struct Game {
     pub recoil: f32,
     pub muzzle: f32,
     pub swing: f32,
+    /// Alternates the knife between a slash from each side.
+    pub backhand: bool,
+    /// Seconds until a swing already begun reaches the flesh.
+    stab: Option<f32>,
+    /// How hard the view is being jolted, 0 to 1.
+    pub shake: f32,
+    /// Seconds left of the mark that says a blow landed, and whether it felled.
+    pub marker: f32,
+    pub felled: bool,
+    /// Seconds left of blood flung into your face.
+    pub face_blood: f32,
+    spores: f32,
+    /// Seconds left of a kick, or of a stomp on something lying there.
+    pub kick: f32,
+    pub stomp: bool,
+    /// Seconds left of the left arm throwing something.
+    pub toss: f32,
     pub grab: Option<Grab>,
     pub fires: Vec<Fire>,
     thrown: Vec<Thrown>,
@@ -245,6 +269,16 @@ impl Game {
             recoil: 0.0,
             muzzle: 0.0,
             swing: 0.0,
+            backhand: false,
+            stab: None,
+            shake: 0.0,
+            marker: 0.0,
+            felled: false,
+            face_blood: 0.0,
+            spores: 0.0,
+            kick: 0.0,
+            stomp: false,
+            toss: 0.0,
             grab: None,
             fires: Vec::new(),
             thrown: Vec::new(),
@@ -655,6 +689,11 @@ impl Game {
             .and_then(|(t, left)| (left > dt).then_some((t, left - dt)));
         self.muzzle = (self.muzzle - dt).max(0.0);
         self.swing = (self.swing - dt).max(0.0);
+        self.shake = (self.shake - dt * 3.0).max(0.0);
+        self.marker = (self.marker - dt).max(0.0);
+        self.face_blood = (self.face_blood - dt).max(0.0);
+        self.kick = (self.kick - dt).max(0.0);
+        self.toss = (self.toss - dt).max(0.0);
         self.recoil = (self.recoil - dt * 5.0).max(0.0);
         self.cooldown = (self.cooldown - dt).max(0.0);
         self.player.look(c.turn.0, c.turn.1);
@@ -677,6 +716,7 @@ impl Game {
         self.enemies_step(dt);
         self.world_step(dt);
         self.windows_step(dt);
+        self.ambient_step(dt);
         if self.player.health <= 0.0 {
             self.begin_death();
             self.gore
@@ -761,12 +801,17 @@ impl Game {
         grab.time += dt;
         let mut free = false;
         // A quick blade ends it at once.
-        if c.fire && grab.time < 0.6 {
+        if (c.fire || c.knife) && grab.time < 0.6 {
             let from = self.player.pos;
             let e = &mut self.enemies[grab.enemy];
             e.hit(Part::Torso, 30.0, 60.0, false, from, &mut self.rng);
-            self.swing = 0.35;
-            self.sfx(Sfx::Impact, 1.0);
+            let at = self.eye() + self.forward() * 0.6 - Vec3::Y * 0.2;
+            self.gore
+                .spray(at, -self.forward() * 0.4 + Vec3::Y * 0.3, 40);
+            self.face_blood = 1.4;
+            self.shake = 0.7;
+            self.swing = SWING_SECS;
+            self.sfx(Sfx::Stab, 1.0);
             free = true;
         }
         if c.interact || c.fire {
@@ -789,6 +834,8 @@ impl Game {
     pub fn hurt(&mut self, amount: f32) {
         let k = if self.assisted { 0.6 } else { 1.0 };
         self.player.damage(amount * k);
+        self.shake = self.shake.max((0.3 + amount / 40.0).min(1.0));
+        self.face_blood = self.face_blood.max(1.2);
         self.sfx(Sfx::Gasp, 0.8);
         let at = self.player.pos;
         self.gore.pool(at, 0.3);
@@ -877,6 +924,19 @@ impl Game {
             }
             return;
         }
+        if let Some(left) = self.stab {
+            let left = left - dt;
+            self.stab = (left > 0.0).then_some(left);
+            if left <= 0.0 {
+                self.cut();
+            }
+        }
+        if c.knife && self.cooldown <= 0.0 {
+            // Drops whatever reload was under way.
+            self.reloading = 0.0;
+            self.slash();
+            return;
+        }
         if c.reload {
             self.start_reload();
             return;
@@ -912,6 +972,17 @@ impl Game {
             _ => Sfx::Pistol,
         };
         self.sfx(sound, 1.0);
+        self.shake = self.shake.max(s.kick * 3.0);
+        let right = self.forward().cross(Vec3::Y).normalize_or(Vec3::X);
+        let muzzle = self.eye() + self.forward() * 0.55 + right * 0.1 - Vec3::Y * 0.1;
+        if self.weapon != Weapon::Flamer {
+            self.gore.smoke(muzzle, self.forward(), 3);
+        }
+        if matches!(self.weapon, Weapon::Pistol | Weapon::Shotgun) {
+            let breech = self.eye() + self.forward() * 0.4 + right * 0.16 - Vec3::Y * 0.12;
+            self.gore
+                .casing(breech, right, self.weapon == Weapon::Shotgun);
+        }
         self.player.racket = self.player.racket.max(s.noise);
         let at = self.player.pos;
         for e in &mut self.enemies {
@@ -988,7 +1059,7 @@ impl Game {
                 if let Some(t) = self.level.first_wall((from.x, from.z), (end.x, end.z)) {
                     let at = from + dir * (t * range - 0.05);
                     if (0.0..3.2).contains(&at.y) && self.weapon != Weapon::Flamer {
-                        self.gore.sparks(at, -dir, 5);
+                        self.gore.impact_wall(&self.level, at, dir);
                     }
                 }
             }
@@ -1029,9 +1100,19 @@ impl Game {
         let (before, had) = (severed(&self.enemies[i]), grafts(&self.enemies[i]));
         let from = self.player.pos;
         let outcome = self.enemies[i].hit(part, damage, stopping, heavy, from, &mut self.rng);
-        let amount = (damage * 0.7) as usize + 6;
+        let amount = (damage * 1.2) as usize + 14;
         self.gore.spray(at, dir, amount);
+        // Some of it comes back toward whoever did it.
+        self.gore.spray(at, -dir * 0.3, amount / 5);
+        self.gore.flash(at - dir * 0.1);
         self.gore.splash_wall(&self.level, at, dir);
+        self.gore.splash_floor(&self.level, at, dir);
+        self.react_to_blow(i, dir, stopping);
+        self.marker = 0.18;
+        self.felled = matches!(outcome, Outcome::Down | Outcome::Dead);
+        if dist(self.enemies[i].pos, self.player.pos) < 1.7 {
+            self.face_blood = self.face_blood.max(0.9);
+        }
         self.sfx(Sfx::Impact, 0.7);
         let after = severed(&self.enemies[i]);
         let parts = [
@@ -1048,7 +1129,9 @@ impl Game {
                     let half = (seg.a.distance(seg.b) * 0.5).max(seg.ra);
                     self.gore
                         .sever(centre, dir, half, seg.ra.max(seg.rb), seg.skin);
-                    self.gore.chunks(centre, dir, 6);
+                    self.gore.chunks(centre, dir, 10);
+                    self.gore.spray(centre, Vec3::Y, 50);
+                    self.shake = self.shake.max(0.4);
                     self.sfx(Sfx::Tear, 0.9);
                 }
             }
@@ -1058,6 +1141,50 @@ impl Game {
             self.sfx(Sfx::Tear, 1.0);
         }
         self.settle(i, outcome);
+    }
+
+    /// The body jerks, is shoved and hangs for an instant.
+    fn react_to_blow(&mut self, i: usize, dir: Vec3, stopping: f32) {
+        let spec = self.enemies[i].kind.spec();
+        let e = &mut self.enemies[i];
+        let right = (e.yaw.cos(), e.yaw.sin());
+        let side = dir.x * right.0 + dir.z * right.1;
+        e.blow = dir;
+        e.flinch = 1.0;
+        e.flinch_side = if side.abs() < 0.2 {
+            self.rng.f32() * 2.0 - 1.0
+        } else {
+            side.signum()
+        };
+        if spec.traits.boss || e.down() {
+            return;
+        }
+        e.hitstop = 0.05 + stopping * 0.0006;
+        let push = stopping * 0.004 / (1.0 + spec.radius * 3.0);
+        e.pos = self.level.collide(
+            (e.pos.0 + dir.x * push, e.pos.1 + dir.z * push),
+            spec.radius,
+        );
+    }
+
+    /// Growths breathe out spores while their host lies waiting to rise.
+    fn ambient_step(&mut self, dt: f32) {
+        self.spores -= dt;
+        if self.spores > 0.0 {
+            return;
+        }
+        self.spores = 0.25;
+        for i in 0..self.enemies.len() {
+            let e = &self.enemies[i];
+            if e.alive() && e.down() && dist(e.pos, self.player.pos) < 14.0 {
+                let at = Vec3::new(
+                    e.pos.0 + self.rng.f32() - 0.5,
+                    0.2 + self.rng.f32() * 0.2,
+                    e.pos.1 + self.rng.f32() - 0.5,
+                );
+                self.gore.spore(at);
+            }
+        }
     }
 
     /// What follows from a body going down or dying.
@@ -1109,6 +1236,9 @@ impl Game {
         self.gore.spray(centre, Vec3::Y, 90);
         self.gore.pool(at, 2.4);
         self.sfx(Sfx::Blast, 0.9);
+        self.gore.smoke(centre, Vec3::Y, 24);
+        self.gore.flash(centre);
+        self.shake = 1.0;
         if dist(at, self.player.pos) < 3.0 {
             self.hurt(28.0);
         }
@@ -1140,27 +1270,43 @@ impl Game {
     fn slash(&mut self) {
         let s = Weapon::Knife.specs(self.upgrades[0]);
         self.cooldown = s.cycle;
-        self.swing = 0.35;
+        self.swing = SWING_SECS;
+        self.backhand = !self.backhand;
+        self.stab = Some(CONTACT_SECS);
         self.player.racket = self.player.racket.max(s.noise);
-        if let Some(i) = self.in_front(s.range - 0.4, |_| true) {
-            if self.enemies[i].down() {
-                self.finish(i);
-            } else {
-                let at = Vec3::new(self.enemies[i].pos.0, 1.1, self.enemies[i].pos.1);
-                let dir = self.forward();
-                self.strike(
-                    i,
-                    Part::Torso,
-                    at - dir * 0.2,
-                    dir,
-                    s.damage,
-                    s.stopping,
-                    false,
-                );
+        self.sfx(Sfx::Swing, 0.7);
+    }
+
+    /// The blade arrives: on a body, on a wall or on nothing.
+    fn cut(&mut self) {
+        let s = Weapon::Knife.specs(self.upgrades[0]);
+        let reach = s.range - 0.4;
+        let (eye, dir) = (self.eye(), self.forward());
+        let Some(i) = self.in_front(reach, |_| true) else {
+            let end = eye + dir * reach;
+            if let Some(t) = self.level.first_wall((eye.x, eye.z), (end.x, end.z)) {
+                let at = eye + dir * (t * reach - 0.03);
+                self.gore.impact_wall(&self.level, at, dir);
+                self.sfx(Sfx::Empty, 0.5);
+                self.shake = self.shake.max(0.2);
             }
-        } else {
-            self.sfx(Sfx::Switch, 0.3);
+            return;
+        };
+        self.shake = self.shake.max(0.35);
+        self.sfx(Sfx::Stab, 1.0);
+        if self.enemies[i].down() {
+            self.finish(i);
+            return;
         }
+        // Where the eye is pointing, or else the body.
+        let (part, at) = match self.aim(eye, dir, s.range + 0.5) {
+            Some((k, part, t)) if k == i => (part, eye + dir * t),
+            _ => {
+                let pos = self.enemies[i].pos;
+                (Part::Torso, Vec3::new(pos.0, 1.15, pos.1) - dir * 0.2)
+            }
+        };
+        self.strike(i, part, at, dir, s.damage, s.stopping, false);
     }
 
     /// Breaks a downed body so that it stays down.
@@ -1174,7 +1320,11 @@ impl Game {
             .iter()
             .position(|g| g.is_some_and(|h| h > 0.0));
         self.cooldown = 0.8;
-        self.swing = 0.35;
+        // With a blade already swinging it is the knife; otherwise a boot.
+        if self.swing <= 0.0 {
+            self.kick = KICK_SECS;
+            self.stomp = true;
+        }
         self.player.racket = self.player.racket.max(0.6);
         self.gore.spray(at, Vec3::Y, 36);
         self.sfx(Sfx::Impact, 1.0);
@@ -1291,7 +1441,9 @@ impl Game {
         if let Some(i) = self.in_front(1.1, |e| e.mode == Mode::Stagger) {
             let at = Vec3::new(self.enemies[i].pos.0, 1.0, self.enemies[i].pos.1);
             let dir = self.forward();
-            self.swing = 0.35;
+            self.kick = KICK_SECS;
+            self.stomp = false;
+            self.shake = 0.4;
             self.strike(i, Part::Torso, at, dir, 22.0, 80.0, false);
             let e = &self.enemies[i];
             let to = self
@@ -1414,6 +1566,7 @@ impl Game {
             return;
         }
         self.cooldown = 0.7;
+        self.toss = TOSS_SECS;
         let dir = self.forward();
         self.thrown.push(Thrown {
             at: self.eye() + dir * 0.4,
@@ -1448,6 +1601,8 @@ impl Game {
                 });
                 self.gore.sparks(at, Vec3::Y, 60);
                 self.gore.flames(at, Vec3::Y * 0.5, 60);
+                self.gore.smoke(at, Vec3::Y, 16);
+                self.shake = self.shake.max(0.6);
                 self.sfx(Sfx::Blast, 0.7);
             } else {
                 self.muzzle = 0.3;
@@ -1580,7 +1735,8 @@ impl Game {
                 self.out.push(Out::Cry(voice, near));
                 self.sfx(Sfx::Tear, near);
             }
-            Event::Stirs => self.sfx(Sfx::Squelch, near),
+            // Heard only from close by, so it never comes out of nowhere.
+            Event::Stirs => self.sfx(Sfx::Squelch, ((near - 0.6) * 2.0).max(0.0)),
             Event::OpenDoor(d) => {
                 self.level.doors[d].open = true;
                 self.sfx(Sfx::Door, near);

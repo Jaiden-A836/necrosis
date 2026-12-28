@@ -276,27 +276,53 @@ fn texel(tex: Tex, p: Vec2) -> (Vec3, f32) {
         Tex::Sign => (Vec3::new(0.07, 0.16, 0.13) * (0.8 + dirt * 0.4), 0.5),
         Tex::Blood => {
             let d = (p - 0.5).length() * 2.0;
-            let edge = 0.62 + (cloud(p, 4, 141) - 0.5) * 0.9;
-            let body = 1.0 - smooth(edge - 0.07, edge, d);
-            // Dried rim, wet middle.
+            let edge = 0.60 + (cloud(p, 5, 141) - 0.5) * 1.1;
+            let mut body = 1.0 - smooth(edge - 0.05, edge, d);
+            // Drops thrown clear of the pool.
+            for i in 0..28 {
+                let dir = Vec2::from_angle(hash(i, 1, 143) * TAU);
+                let at = dir * (0.30 + hash(i, 2, 143) * 0.16);
+                let r = 0.005 + hash(i, 3, 143).powi(3) * 0.03;
+                body = body.max(1.0 - smooth(r * 0.7, r, (p - 0.5 - at).length()));
+            }
+            // Dried rim, clotted and wet middle.
             let rim = smooth(edge - 0.22, edge - 0.04, d);
-            let c = Vec3::new(0.27, 0.012, 0.012).lerp(Vec3::new(0.12, 0.006, 0.006), rim);
+            let clot = smooth(0.45, 0.75, cloud(p, 9, 142));
+            let c =
+                Vec3::new(0.26, 0.010, 0.010).lerp(Vec3::new(0.10, 0.004, 0.004), rim.max(clot));
             (c, body * 0.96)
         }
         Tex::Splatter => {
-            let mut hit = 0.0f32;
-            for i in 0..46 {
+            // The blot where it struck.
+            let centre = p - Vec2::new(0.5, 0.4);
+            let edge = 0.13 + (cloud(p, 7, 152) - 0.5) * 0.28;
+            let mut hit = 1.0 - smooth(edge - 0.02, edge, centre.length());
+            for i in 0..110 {
                 let (a, b) = (hash(i, 1, 151), hash(i, 2, 151));
-                let out = 0.05 + b * b * 0.42;
+                let out = 0.08 + b * b * 0.36;
                 let dir = Vec2::from_angle(a * TAU);
-                let r = (0.05 - out * 0.085).max(0.006) * (0.5 + hash(i, 3, 151));
+                let r = (0.040 - out * 0.07).max(0.005) * (0.4 + hash(i, 3, 151));
                 // Drops stretch the way they flew.
-                let q = p - 0.5 - dir * out;
-                let along = q.dot(dir) / (1.0 + out * 5.0);
+                let q = centre - dir * out;
+                let along = q.dot(dir) / (1.0 + out * 8.0);
                 let across = q.dot(dir.perp());
-                hit = hit.max(1.0 - smooth(r * 0.75, r, along.hypot(across)));
+                hit = hit.max(1.0 - smooth(r * 0.7, r, along.hypot(across)));
             }
-            (Vec3::new(0.24, 0.010, 0.010), hit * 0.95)
+            // Runs that crept down from it.
+            for i in 0..9 {
+                let x = 0.5 + (hash(i, 4, 153) - 0.5) * 0.3;
+                let end = 0.45 + hash(i, 5, 153) * 0.5;
+                let wide = 0.004 + hash(i, 6, 153) * 0.008;
+                let wobble = (noise(Vec2::new(0.0, p.y), 12, 154 + i as u32) - 0.5) * 0.02;
+                if p.y > 0.4 && p.y < end {
+                    hit = hit.max(1.0 - smooth(wide * 0.6, wide, (p.x - x - wobble).abs()));
+                }
+                let bead = (p - Vec2::new(x, end)).length();
+                hit = hit.max(1.0 - smooth(wide * 1.3, wide * 1.8, bead));
+            }
+            let c =
+                Vec3::new(0.24, 0.010, 0.010).lerp(Vec3::new(0.11, 0.004, 0.004), cloud(p, 6, 155));
+            (c, hit * 0.95)
         }
         Tex::Smear => {
             let streak = noise(Vec2::new(p.x, p.y * 0.05), 30, 161);

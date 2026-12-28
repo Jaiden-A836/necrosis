@@ -76,6 +76,7 @@ const AIM: Commands = Commands {
     aim: true,
     turn: (0.0, 0.0),
     fire: false,
+    knife: false,
     firing: false,
     reload: false,
     interact: false,
@@ -500,4 +501,26 @@ fn death_takes_the_shape_of_what_did_it() {
         }
     }
     assert_eq!(g.dying.expect("still alive").fate, Fate::Bitten);
+}
+
+#[test]
+fn the_quick_knife_cuts_with_a_gun_still_in_hand() {
+    let mut g = hall(Kind::Patient, 1.2);
+    let held = g.weapon;
+    let before = g.enemies[0].wounds.health;
+    let cut = Commands {
+        knife: true,
+        aim: false,
+        ..AIM
+    };
+    g.step(1.0 / 60.0, cut);
+    assert_eq!(
+        g.enemies[0].wounds.health, before,
+        "the blade takes a moment"
+    );
+    for _ in 0..20 {
+        g.step(1.0 / 60.0, Commands { aim: false, ..AIM });
+    }
+    assert!(g.enemies[0].wounds.health < before);
+    assert_eq!(g.weapon, held);
 }

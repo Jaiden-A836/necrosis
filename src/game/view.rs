@@ -1,19 +1,37 @@
 //! What the camera sees of a run.
 
-use super::{Game, PROLOGUE_GRID};
-use crate::body::{self, Pose, Stance};
+use super::{Game, KICK_SECS, PROLOGUE_GRID, SWING_SECS, TOSS_SECS};
+use crate::body::{self, Part, Pose, Segment, Stance};
 use crate::combat::Weapon;
 use crate::gpu::{Air, Beam, Camera, Lamp, World};
 use crate::level::{dist, heading, CELL};
 use crate::mesh::{ring, Mesh, Skin};
 use crate::scene;
-use crate::story::SceneId;
+use crate::story::{SceneId, Who};
 use crate::texture::Tex;
 use glam::{Mat4, Vec3};
 
 /// Metres a second of the ambulance.
 pub(super) const DRIVE_SPEED: f32 = 6.0;
 const VIEW: f32 = 36.0;
+
+/// Where the knife hand is, `t` of the way through a swing from `side`.
+fn slash_at(t: f32, side: f32) -> Vec3 {
+    // Draw back, whip across, come home.
+    let across = if t < 0.2 {
+        -0.3 * (t / 0.2)
+    } else if t < 0.55 {
+        -0.3 + 1.3 * ((t - 0.2) / 0.35)
+    } else {
+        1.0 - (t - 0.55) / 0.45
+    };
+    let reach = (t * std::f32::consts::PI).sin();
+    Vec3::new(
+        0.12 + side * (0.24 - across * 0.42),
+        -0.11 - across * 0.10,
+        -0.38 - reach * 0.22,
+    )
+}
 
 impl Game {
     fn camera(&self, fov: f32) -> Camera {
@@ -54,6 +72,10 @@ impl Game {
             forward.y += shake;
         }
         forward.y += self.player.hurt * 0.08 * (self.time * 30.0).sin();
+        let jolt = self.shake * self.shake * 0.05;
+        eye.x += (self.time * 61.0).sin() * jolt * 0.5;
+        eye.y += (self.time * 47.0).sin() * jolt * 0.5;
+        forward.y += (self.time * 53.0).sin() * jolt;
         let fov = fov - if self.player.aiming { 14.0 } else { 0.0 };
         Camera {
             eye,
@@ -98,30 +120,54 @@ impl Game {
         };
         let knifing = self.swing > 0.0 || self.weapon == Weapon::Knife;
         let weapon = if knifing { Weapon::Knife } else { self.weapon };
+        // How far through a swing, and which side it comes from.
+        let t = if self.swing > 0.0 {
+            1.0 - self.swing / SWING_SECS
+        } else {
+            0.0
+        };
+        let side = if self.backhand { -1.0 } else { 1.0 };
         let mut grip = if knifing {
-            let t = if self.swing > 0.0 {
-                1.0 - self.swing / 0.35
+            if self.swing > 0.0 {
+                slash_at(t, side)
             } else {
-                0.0
-            };
-            let arc = (t * std::f32::consts::PI).sin();
-            v(0.22 - arc * 0.3, -0.2 + arc * 0.08, -0.42 - arc * 0.18)
+                v(0.20, -0.17, -0.40)
+            }
         } else {
             v(0.165, -0.165, -0.40).lerp(v(0.0, -0.105, -0.40), aim)
         };
         grip += sway * (1.0 - aim * 0.6) + v(tremble, -reload * 0.14, self.recoil * 0.07);
-        let tilt = Mat4::from_rotation_x(self.recoil * 0.35 - reload * 0.6)
-            * if knifing {
-                Mat4::from_rotation_y(0.25)
+        let tilt = if knifing {
+            // The edge leads the way it travels.
+            let turn = if self.swing > 0.0 {
+                (t * 2.0 - 0.7) * 1.3 * side
             } else {
-                Mat4::IDENTITY
+                0.25
             };
+            Mat4::from_rotation_y(turn) * Mat4::from_rotation_z(0.5 * side)
+        } else {
+            Mat4::from_rotation_x(self.recoil * 0.55 - reload * 0.6)
+        };
         // Carried turned a little inward, so more than its back end shows.
         let tilt = tilt * Mat4::from_rotation_y(0.11 * (1.0 - aim));
-        let mut m = Mesh::new();
-        scene::gun(weapon, &mut m);
         let bloody = self.chapter > 0 || self.player.health < 90.0;
         let mut held = Mesh::new();
+        if self.grab.is_some() {
+            // Both arms up, holding it off.
+            let strain = (self.time * 31.0).sin() * 0.02;
+            for x in [-1.0, 1.0] {
+                scene::hand(
+                    &mut held,
+                    v(x * 0.34, -0.44, -0.10),
+                    v(x * 0.13 + strain, -0.13 - strain * x, -0.44),
+                    true,
+                );
+            }
+            out.add(&held, look);
+            return;
+        }
+        let mut m = Mesh::new();
+        scene::gun(weapon, &mut m);
         held.add(&m, Mat4::from_translation(grip) * tilt);
         scene::hand(
             &mut held,
@@ -129,19 +175,7 @@ impl Game {
             grip + v(0.012, -0.045, 0.04),
             bloody,
         );
-        if !knifing && (aim > 0.0 || matches!(weapon, Weapon::Shotgun | Weapon::Flamer)) {
-            let fore = grip
-                + v(
-                    -0.02,
-                    -0.04,
-                    if weapon == Weapon::Pistol || weapon == Weapon::Magnum {
-                        0.0
-                    } else {
-                        -0.26
-                    },
-                );
-            scene::hand(&mut held, v(-0.34, -0.46, -0.12), fore, bloody);
-        }
+        self.left_hand(&mut held, grip, weapon, reload, sway, bloody);
         if self.muzzle > 0.0 && !knifing && weapon != Weapon::Flamer {
             let flash = Skin::new(Tex::Plain, [1.0, 0.75, 0.3]).glow(6.0);
             let length = match weapon {
@@ -159,8 +193,185 @@ impl Game {
                 6,
                 flash,
             );
+            // Petals of flame, turned differently every time.
+            let twist = self.time * 91.0;
+            for k in 0..5 {
+                let a = twist + k as f32 * 1.26;
+                let end = tip + v(a.cos() * 0.075, a.sin() * 0.075, -0.05);
+                held.loft(
+                    &[
+                        ring(tip.x, tip.y, tip.z - 0.02, 0.016, 0.016),
+                        ring(end.x, end.y, end.z, 0.002, 0.002),
+                    ],
+                    4,
+                    flash,
+                );
+            }
+        }
+        // The streak the blade leaves behind it.
+        if self.swing > 0.0 && (0.15..0.75).contains(&t) {
+            let steel = Skin::new(Tex::Plain, [0.75, 0.8, 0.85]).glow(0.9);
+            let mut last = slash_at((t - 0.22).max(0.0), side);
+            for k in 1..=8 {
+                let back = (t - 0.22 + 0.22 * k as f32 / 8.0).max(0.0);
+                let next = slash_at(back, side);
+                let thick = 0.0004 * k as f32;
+                let lift = v(0.0, 0.03, -0.17);
+                held.loft(
+                    &[
+                        ring(
+                            (last + lift).x,
+                            (last + lift).y,
+                            (last + lift).z,
+                            thick,
+                            thick,
+                        ),
+                        ring(
+                            (next + lift).x,
+                            (next + lift).y,
+                            (next + lift).z,
+                            thick,
+                            thick,
+                        ),
+                    ],
+                    4,
+                    steel,
+                );
+                last = next;
+            }
         }
         out.add(&held, look);
+    }
+
+    /// The free hand: it steadies, lights the way, reloads, guards and throws.
+    fn left_hand(
+        &self,
+        out: &mut Mesh,
+        grip: Vec3,
+        weapon: Weapon,
+        reload: f32,
+        sway: Vec3,
+        bloody: bool,
+    ) {
+        let v = Vec3::new;
+        let elbow = v(-0.34, -0.46, -0.10);
+        let long = matches!(weapon, Weapon::Shotgun | Weapon::Flamer);
+        let knife = weapon == Weapon::Knife;
+        let steady = grip + v(-0.02, -0.04, if long { -0.26 } else { 0.0 });
+        if self.toss > 0.0 {
+            let t = 1.0 - self.toss / TOSS_SECS;
+            let wrist = v(-0.30, -0.10, -0.25).lerp(v(-0.02, 0.02, -0.66), t);
+            scene::hand(out, elbow, wrist, bloody);
+        } else if self.reloading > 0.0 {
+            // Down for a fresh magazine and back up into the grip.
+            let wrist = steady.lerp(v(-0.20, -0.40, -0.34), reload);
+            scene::hand(out, elbow, wrist, bloody);
+            let steel = Skin::new(Tex::Metal, [0.2, 0.2, 0.22]).gloss(0.6);
+            out.block(
+                v(0.03, 0.09, 0.045),
+                Mat4::from_translation(wrist + v(0.02, 0.05, -0.05)),
+                steel,
+            );
+        } else if knife {
+            let jab = if self.swing > 0.0 { 0.05 } else { 0.0 };
+            scene::hand(out, elbow, v(-0.23, -0.21 - jab, -0.40) + sway, bloody);
+        } else if self.player.aiming || long {
+            scene::hand(out, elbow, steady, bloody);
+        } else if self.player.flashlight {
+            // The torch, held beside the gun.
+            let wrist = v(-0.19, -0.19, -0.38) + sway;
+            scene::hand(out, elbow, wrist, bloody);
+            let body = Skin::new(Tex::Metal, [0.12, 0.12, 0.13]).gloss(0.6);
+            let from = wrist + v(0.03, 0.03, -0.01);
+            scene::rod(out, from, from + v(0.0, 0.01, -0.17), 0.022, 8, body);
+            let lens = Skin::new(Tex::Plain, [1.0, 0.95, 0.8]).glow(2.5);
+            let tip = from + v(0.0, 0.01, -0.17);
+            scene::rod(out, tip, tip + v(0.0, 0.0, -0.012), 0.019, 8, lens);
+        } else {
+            scene::hand(out, elbow, v(-0.24, -0.27, -0.38) + sway, bloody);
+        }
+    }
+
+    /// What you see when you look down, and the boot when you use it.
+    fn own_body(&self, out: &mut Mesh) {
+        if !self.hands || self.scene.is_some() || self.player.health <= 0.0 {
+            return;
+        }
+        let p = &self.player;
+        let (sin, cos) = p.yaw.sin_cos();
+        let ahead = Vec3::new(sin, 0.0, -cos);
+        // Set back from the eye, or the chest would fill the view.
+        let feet = Vec3::new(p.pos.0, 0.0, p.pos.1);
+        let stance = if p.crouching {
+            Stance::Kneel
+        } else if p.speed > 3.0 {
+            Stance::Run
+        } else if p.speed > 0.25 {
+            Stance::Walk
+        } else {
+            Stance::Stand
+        };
+        let mut pose = Pose::new(feet, p.yaw, stance);
+        pose.phase = p.bob;
+        let kicking = self.kick > 0.0;
+        let body: Vec<Segment> = body::skeleton(&Who::Rick.look(), &pose)
+            .into_iter()
+            .filter(|s| !matches!(s.part, Part::Head | Part::Arm(_)))
+            .filter(|s| s.a.y.max(s.b.y) < 1.12)
+            .filter(|s| !(kicking && s.part == Part::Leg(1)))
+            .map(|mut s| {
+                // Raked from hips carried back to boots set forward, so that
+                // looking down finds the length of the legs and not their tops.
+                let rake = |p: Vec3| {
+                    let low = (1.0 - p.y / 0.95).clamp(0.0, 1.0);
+                    p + ahead * (low * 0.55 - 0.22)
+                };
+                (s.a, s.b) = (rake(s.a), rake(s.b));
+                if s.skin.tex == Tex::Vinyl {
+                    s.skin = s.skin.gloss(0.08);
+                }
+                s
+            })
+            .collect();
+        body::draw(&body, out);
+        if !kicking {
+            return;
+        }
+        let t = 1.0 - self.kick / KICK_SECS;
+        let reach = (t * std::f32::consts::PI).sin();
+        let right = Vec3::new(cos, 0.0, sin);
+        let hip = Vec3::new(p.pos.0, p.eye - 0.72, p.pos.1) + right * 0.12 - ahead * 0.1;
+        // A kick goes out level; a stomp lifts and comes down hard.
+        let foot = if self.stomp {
+            hip + ahead * 0.62 + Vec3::Y * (0.35 - 0.95 * t * t)
+        } else {
+            hip + ahead * (0.15 + reach * 0.95) + Vec3::Y * (reach * 0.42 - 0.5)
+        };
+        let knee = hip.lerp(foot, 0.5) + ahead * 0.12 + Vec3::Y * (0.22 * (1.0 - reach));
+        let trousers = Skin::new(Tex::Cloth, [0.12, 0.14, 0.18]).span(0.6);
+        let boot = Skin::new(Tex::Vinyl, [0.09, 0.07, 0.06]).gloss(0.4);
+        let leg = |a: Vec3, b: Vec3, ra: f32, rb: f32, skin: Skin| Segment {
+            part: Part::Leg(1),
+            a,
+            b,
+            ra,
+            rb,
+            skin,
+        };
+        body::draw(
+            &[
+                leg(hip, knee, 0.12, 0.09, trousers),
+                leg(knee, foot, 0.088, 0.068, trousers),
+                leg(
+                    foot,
+                    foot + ahead * 0.15 + Vec3::Y * 0.04,
+                    0.066,
+                    0.05,
+                    boot,
+                ),
+            ],
+            out,
+        );
     }
 
     fn actors(&self, out: &mut Mesh) {
@@ -269,7 +480,7 @@ impl Game {
             }
         }
         self.actors(&mut moving);
-        self.gore.draw(&mut moving, &mut stains);
+        self.gore.draw(&mut moving, &mut stains, camera.eye);
 
         let driving = self.scene.as_ref().is_some_and(|s| s.driving);
         let forward = (camera.target - camera.eye).normalize_or(Vec3::NEG_Z);
@@ -291,6 +502,7 @@ impl Game {
                 Mat4::from_translation(Vec3::new(at.0, 0.0, at.1)) * Mat4::from_rotation_y(-1.25);
             crate::street::ambulance(place, self.time, &mut moving);
         }
+        self.own_body(&mut moving);
         self.viewmodel(&camera, &mut moving);
 
         let torch = if driving {

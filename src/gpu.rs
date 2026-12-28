@@ -831,6 +831,8 @@ impl Gpu {
         self.fixed.draw(&mut pass);
         self.moving.draw(&mut pass);
         pass.set_pipeline(&self.stain);
+        self.fixed.draw(&mut pass);
+        self.moving.draw(&mut pass);
         self.stains.draw(&mut pass);
         drop(pass);
 

@@ -283,12 +283,15 @@ fn thump(secs: f32, freq: f32, drop: f32, fall: f32) -> Vec<f32> {
 fn wet(secs: f32, count: usize, low: f32, high: f32, rng: &mut Rng) -> Vec<f32> {
     let mut out = vec![0.0; samples(secs)];
     for _ in 0..count {
+        // Pitch that falls through noise: a rising clean tone reads as water.
         let from = rng.range(low, high);
         let mut phase = 0.0;
-        let rise = rng.range(4.0, 22.0);
+        let mut grit = Svf::default();
+        let fall = rng.range(2.0, 9.0);
         let blip = render(rng.range(0.015, 0.07), |t| {
-            phase += TAU * from * (1.0 + rise * t) / SR;
-            f32::sin(phase) * (-t * 70.0).exp() * (t * 900.0).min(1.0)
+            phase += TAU * from / (1.0 + fall * t * 4.0) / SR;
+            let flesh = grit.low(rng.noise(), from * 3.0, 1.2);
+            (f32::sin(phase) * 0.4 + flesh) * (-t * 70.0).exp() * (t * 900.0).min(1.0)
         });
         let at = rng.range(0.0, secs * 0.85);
         mix(&mut out, &blip, at, rng.range(0.2, 1.0));
@@ -595,6 +598,22 @@ fn effects() -> Vec<Clip> {
     })
     .collect();
 
+    // A blade through air: hiss that rises and is gone.
+    let mut air = Svf::default();
+    let swing = render(0.22, |t| {
+        let k = t / 0.22;
+        air.band(rng.noise(), 900.0 + 3600.0 * k, 2.0) * (PI * k).sin().powi(2)
+    });
+    // And into something: a dull punch, a short tear.
+    let mut stab = thump(0.3, 95.0, 1.4, 22.0);
+    mix(
+        &mut stab,
+        &burst(0.12, 1500.0, 0.9, 700.0, 30.0, rng),
+        0.0,
+        0.9,
+    );
+    mix(&mut stab, &wet(0.22, 14, 80.0, 420.0, rng), 0.02, 0.8);
+
     let mut all = vec![
         space(click, 0.1, 0.5, 0.18, 0.4),
         space(switch, 0.6, 1.2, 0.3, 0.6),
@@ -611,6 +630,8 @@ fn effects() -> Vec<Clip> {
     ];
     all.extend(arms(rng));
     all.extend((0..6).map(|i| murmur(i, rng)));
+    all.push(space(swing, 0.15, 0.4, 0.1, 0.5));
+    all.push(space(stab, 0.3, 0.6, 0.15, 0.85));
     all
 }
 
@@ -920,8 +941,8 @@ fn ambience(place: usize) -> Clip {
         1 => {
             out = drone(total, &[(55.0, 0.10), (82.6, 0.06), (220.7, 0.012)]);
             mix(&mut out, &wind(total, 420.0, 6.0, rng), 0.0, 0.08);
-            scatter(&mut out, 26, (0.06, 0.3), rng, |rng| {
-                let from = rng.range(700.0, 2100.0);
+            scatter(&mut out, 7, (0.015, 0.07), rng, |rng| {
+                let from = rng.range(600.0, 1300.0);
                 let mut phase = 0.0;
                 render(0.09, |t| {
                     phase += TAU * from * (1.0 + 9.0 * t) / SR;

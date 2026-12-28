@@ -8,7 +8,8 @@ use std::collections::VecDeque;
 
 const MAX_DROPS: usize = 500;
 const MAX_PIECES: usize = 60;
-const MAX_STAINS: usize = 180;
+const MAX_STAINS: usize = 260;
+const MAX_PUFFS: usize = 90;
 
 #[derive(Clone, Copy, Debug)]
 struct Drop {
@@ -32,6 +33,21 @@ struct Piece {
     thick: f32,
     skin: Skin,
     rest: bool,
+    /// Leaves blood where it lands.
+    bloody: bool,
+}
+
+/// A soft cloud that faces the eye: blood mist, smoke or plaster dust.
+#[derive(Clone, Copy, Debug)]
+struct Puff {
+    at: Vec3,
+    speed: Vec3,
+    size: f32,
+    grow: f32,
+    life: f32,
+    full: f32,
+    tint: [f32; 3],
+    glow: f32,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -50,6 +66,7 @@ pub struct Gore {
     drops: VecDeque<Drop>,
     pieces: VecDeque<Piece>,
     stains: VecDeque<Stain>,
+    puffs: VecDeque<Puff>,
     rng: fastrand::Rng,
     /// Fewer pieces and less blood.
     pub reduced: bool,
@@ -67,6 +84,7 @@ impl Gore {
         self.drops.clear();
         self.pieces.clear();
         self.stains.clear();
+        self.puffs.clear();
     }
 
     pub fn counts(&self) -> (usize, usize, usize) {
@@ -85,6 +103,11 @@ impl Gore {
     /// A burst of blood thrown along `dir`.
     pub fn spray(&mut self, at: Vec3, dir: Vec3, amount: usize) {
         let amount = if self.reduced { amount / 4 } else { amount };
+        for _ in 0..(amount / 12).min(6) {
+            let drift = dir * (0.3 + self.rng.f32()) + self.spread(0.5);
+            let size = 0.06 + self.rng.f32() * 0.10;
+            self.puff(at, drift, size, 0.7, 0.35, [5.0, 0.15, 0.12], 0.0);
+        }
         for _ in 0..amount {
             let speed = dir * (0.6 + self.rng.f32() * 2.6) + self.spread(1.4) + Vec3::Y * 0.8;
             let drop = Drop {
@@ -97,6 +120,101 @@ impl Gore {
             };
             push(&mut self.drops, MAX_DROPS, drop);
         }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn puff(
+        &mut self,
+        at: Vec3,
+        speed: Vec3,
+        size: f32,
+        grow: f32,
+        life: f32,
+        tint: [f32; 3],
+        glow: f32,
+    ) {
+        push(
+            &mut self.puffs,
+            MAX_PUFFS,
+            Puff {
+                at,
+                speed,
+                size,
+                grow,
+                life,
+                full: life,
+                tint,
+                glow,
+            },
+        );
+    }
+
+    /// Smoke drifting up from a muzzle or a burnt thing.
+    pub fn smoke(&mut self, at: Vec3, dir: Vec3, amount: usize) {
+        for _ in 0..amount {
+            let speed = dir * (0.3 + self.rng.f32() * 0.6) + self.spread(0.15) + Vec3::Y * 0.25;
+            let size = 0.03 + self.rng.f32() * 0.04;
+            self.puff(at, speed, size, 0.45, 0.7, [5.0, 5.6, 7.5], 0.0);
+        }
+    }
+
+    /// A sickly mote that hangs in the air.
+    pub fn spore(&mut self, at: Vec3) {
+        let speed = self.spread(0.12) + Vec3::Y * 0.3;
+        self.puff(at, speed, 0.022, 0.0, 1.6, [22.0, 6.0, 3.0], 1.4);
+    }
+
+    /// A spent case thrown from the breech.
+    pub fn casing(&mut self, at: Vec3, right: Vec3, red: bool) {
+        let tint = if red {
+            [0.55, 0.06, 0.04]
+        } else {
+            [0.85, 0.62, 0.20]
+        };
+        let speed = right * (1.2 + self.rng.f32() * 0.8) + Vec3::Y * 1.4 + self.spread(0.3);
+        let spin = self.spread(14.0);
+        push(
+            &mut self.pieces,
+            MAX_PIECES,
+            Piece {
+                at,
+                speed,
+                turn: Vec3::ZERO,
+                spin,
+                half: if red { 0.028 } else { 0.014 },
+                thick: if red { 0.010 } else { 0.006 },
+                skin: Skin::new(Tex::Metal, tint).gloss(1.0).glow(0.15),
+                rest: false,
+                bloody: false,
+            },
+        );
+    }
+
+    /// A bullet meeting a wall: a hole, chips, sparks and plaster dust.
+    pub fn impact_wall(&mut self, level: &Level, at: Vec3, dir: Vec3) {
+        let normal = facing(level, at, dir);
+        self.sparks(at, normal, 7);
+        for _ in 0..4 {
+            let speed = normal * (0.4 + self.rng.f32()) + self.spread(0.4);
+            let size = 0.04 + self.rng.f32() * 0.05;
+            self.puff(
+                at + normal * 0.05,
+                speed,
+                size,
+                0.5,
+                0.55,
+                [14.0, 14.0, 13.0],
+                0.0,
+            );
+        }
+        // Twice over, so the middle reads as a hole.
+        self.stain(at, normal, 0.20, Tex::Grime);
+        self.stain(at, normal, 0.08, Tex::Grime);
+    }
+
+    /// The white flash of something striking home.
+    pub fn flash(&mut self, at: Vec3) {
+        self.puff(at, Vec3::ZERO, 0.11, 1.2, 0.07, [30.0, 6.0, 3.0], 1.0);
     }
 
     pub fn sparks(&mut self, at: Vec3, dir: Vec3, amount: usize) {
@@ -148,6 +266,7 @@ impl Gore {
                 thick,
                 skin,
                 rest: false,
+                bloody: true,
             },
         );
         self.spray(at, dir, 30);
@@ -197,17 +316,33 @@ impl Gore {
         if !(0.05..3.0).contains(&at.y) {
             return;
         }
-        // Face back along whichever axis the wall was crossed.
-        let normal = if dir.x.abs() > dir.z.abs() {
-            Vec3::new(-dir.x.signum(), 0.0, 0.0)
-        } else {
-            Vec3::new(0.0, 0.0, -dir.z.signum())
-        };
-        let size = 0.7 + self.rng.f32() * 0.6;
+        let normal = facing(level, at, dir);
+        // Lower on the wall than it left the body, and running down.
+        let at = at - Vec3::Y * 0.15;
+        let size = 0.9 + self.rng.f32() * 0.7;
         self.stain(at, normal, size, Tex::Splatter);
     }
 
+    /// Blood thrown past a body onto the floor behind it.
+    pub fn splash_floor(&mut self, level: &Level, from: Vec3, dir: Vec3) {
+        let flat = Vec3::new(dir.x, 0.0, dir.z).normalize_or_zero();
+        let reach = 0.5 + self.rng.f32() * 0.9;
+        let at = from + flat * reach;
+        if level.first_wall((from.x, from.z), (at.x, at.z)).is_some() {
+            return;
+        }
+        let size = 0.45 + self.rng.f32() * 0.5;
+        self.stain(Vec3::new(at.x, 0.0, at.z), Vec3::Y, size, Tex::Splatter);
+    }
+
     pub fn update(&mut self, dt: f32, level: &Level) {
+        self.puffs.retain_mut(|p| {
+            p.life -= dt;
+            p.at += p.speed * dt;
+            p.speed *= 1.0 - (dt * 3.0).min(1.0);
+            p.size += p.grow * dt;
+            p.life > 0.0
+        });
         let mut landed = Vec::new();
         self.drops.retain_mut(|d| {
             d.life -= dt;
@@ -253,7 +388,9 @@ impl Gore {
                 if p.speed.y > -1.6 {
                     p.rest = true;
                     p.turn.x = 0.0;
-                    thuds.push((p.at, p.half));
+                    if p.bloody {
+                        thuds.push((p.at, p.half));
+                    }
                 } else {
                     p.speed = Vec3::new(p.speed.x * 0.5, -p.speed.y * 0.3, p.speed.z * 0.5);
                     p.spin *= 0.5;
@@ -269,7 +406,7 @@ impl Gore {
     }
 
     /// Adds solid bits to `solid` and marks to `marks`.
-    pub fn draw(&self, solid: &mut Mesh, marks: &mut Mesh) {
+    pub fn draw(&self, solid: &mut Mesh, marks: &mut Mesh, eye: Vec3) {
         let blood = Skin::new(Tex::Plain, [0.32, 0.005, 0.005]).gloss(1.0);
         let spark = Skin::new(Tex::Plain, [1.0, 0.65, 0.2]).glow(3.0);
         for d in &self.drops {
@@ -354,9 +491,42 @@ impl Gore {
                 s.at - (u + v) * 0.5,
                 u,
                 v,
-                Skin::new(s.tex, [1.0; 3]).gloss(0.85),
+                // Grime stands in for holes, so it is darkened to near black.
+                if s.tex == Tex::Grime {
+                    Skin::new(s.tex, [0.3; 3])
+                } else {
+                    Skin::new(s.tex, [1.0; 3]).gloss(0.85)
+                },
             );
         }
+        for p in &self.puffs {
+            let back = (eye - p.at).normalize_or(Vec3::Z);
+            let side = Vec3::Y.cross(back).normalize_or(Vec3::X);
+            let up = back.cross(side);
+            // Thins out by drawing in at the end of its life.
+            let size = p.size * (0.4 + 0.6 * (p.life / p.full * 2.0).min(1.0));
+            let (u, v) = (side * size * 2.0, up * size * 2.0);
+            marks.decal(
+                p.at - (u + v) * 0.5,
+                u,
+                v,
+                Skin::new(Tex::Grime, p.tint).glow(p.glow),
+            );
+        }
+    }
+}
+
+/// Which way the wall struck at `at` by something moving along `dir` faces.
+fn facing(level: &Level, at: Vec3, dir: Vec3) -> Vec3 {
+    let back = Vec3::new(at.x - dir.x * 0.12, 0.0, at.z - dir.z * 0.12);
+    let past = (at.x + dir.x * 0.12, at.z + dir.z * 0.12);
+    let across_x = level
+        .first_wall((back.x, back.z), (past.0, back.z))
+        .is_some();
+    if across_x || dir.z == 0.0 {
+        Vec3::new(-dir.x.signum(), 0.0, 0.0)
+    } else {
+        Vec3::new(0.0, 0.0, -dir.z.signum())
     }
 }
 
@@ -378,7 +548,7 @@ mod tests {
         let (drops, pieces, stains) = g.counts();
         assert!(drops == 0 && pieces == MAX_PIECES && stains <= MAX_STAINS);
         let (mut solid, mut marks) = (Mesh::new(), Mesh::new());
-        g.draw(&mut solid, &mut marks);
+        g.draw(&mut solid, &mut marks, Vec3::ZERO);
         assert!(solid.triangles() > 0 && marks.triangles() == stains * 2);
     }
 }

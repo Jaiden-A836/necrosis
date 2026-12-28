@@ -915,8 +915,12 @@ pub fn gun(weapon: Weapon, m: &mut Mesh) {
 pub fn hand(out: &mut Mesh, elbow: Vec3, wrist: Vec3, bloody: bool) {
     let sleeve = skin(Tex::Cloth, [0.20, 0.34, 0.26]).span(0.25);
     let flesh = skin(
-        if bloody { Tex::Hand } else { Tex::Flesh },
-        [0.82, 0.62, 0.52],
+        Tex::Flesh,
+        if bloody {
+            [0.74, 0.44, 0.38]
+        } else {
+            [0.82, 0.62, 0.52]
+        },
     )
     .span(0.2)
     .gloss(0.2);
@@ -932,6 +936,14 @@ pub fn hand(out: &mut Mesh, elbow: Vec3, wrist: Vec3, bloody: bool) {
         sleeve.shade(0.7),
     );
     rod(out, mid, wrist, 0.027, 8, flesh);
+    if bloody {
+        // Spots and a run of it, not a whole arm dipped red.
+        let blood = skin(Tex::Plain, [0.20, 0.008, 0.008]).gloss(0.9);
+        for (k, turn) in [(0.2, 1.1f32), (0.55, 4.0), (0.8, 2.4), (0.9, 0.3)] {
+            let spot = mid.lerp(wrist, k) + Vec3::new(turn.cos(), turn.sin(), 0.0) * 0.023;
+            rod(out, spot, spot + along * 0.014, 0.008, 5, blood);
+        }
+    }
     // A right arm curls its fingers to the left, a left arm to the right.
     let curl = if elbow.x > wrist.x { -1.0 } else { 1.0 };
     let side = along.cross(Vec3::Y).normalize_or(Vec3::X);

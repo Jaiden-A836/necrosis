@@ -50,6 +50,10 @@ pub enum Sfx {
     MurmurSand,
     MurmurStranger,
     MurmurZero,
+    /// A blade cutting air.
+    Swing,
+    /// A blade going into flesh.
+    Stab,
     /// A random stinger.
     Scare,
 }
@@ -509,9 +513,9 @@ impl Audio {
             if self.event <= 0.0 {
                 let id = ClipId::Event(self.rng.usize(..6));
                 let angle = (self.span(-0.9, 0.9) + 1.0) * FRAC_PI_4;
-                let level = self.span(0.15, 0.4) * vol;
+                let level = self.span(0.10, 0.24) * vol;
                 self.with(|m| m.shot(id, level * angle.cos(), level * angle.sin()));
-                self.event = self.span(9.0, 20.0);
+                self.event = self.span(16.0, 34.0);
             }
         }
     }

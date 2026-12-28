@@ -15,6 +15,7 @@ pub mod inventory;
 pub mod level;
 pub mod mesh;
 pub mod player;
+pub mod ragdoll;
 pub mod save;
 pub mod scene;
 pub mod story;

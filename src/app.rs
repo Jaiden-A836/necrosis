@@ -476,6 +476,7 @@ impl App {
             aim: input.held_right || down(Key::LeftAlt),
             turn: (turn.0 + keys.0, turn.1 + keys.1),
             fire: input.left || hit(Key::Space),
+            knife: hit(Key::X),
             firing: input.held_left || down(Key::Space),
             reload: hit(Key::R),
             interact: hit(Key::E),

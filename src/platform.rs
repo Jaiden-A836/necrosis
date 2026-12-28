@@ -13,6 +13,7 @@ pub fn key(code: KeyCode) -> Option<Key> {
         KeyCode::KeyE => Key::E,
         KeyCode::KeyF => Key::F,
         KeyCode::KeyG => Key::G,
+        KeyCode::KeyX => Key::X,
         KeyCode::KeyH => Key::H,
         KeyCode::KeyV => Key::V,
         KeyCode::KeyM => Key::M,

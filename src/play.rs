@@ -32,6 +32,7 @@ fn key(name: &str) -> Result<Key, String> {
         "e" => Key::E,
         "f" => Key::F,
         "g" => Key::G,
+        "x" => Key::X,
         "h" => Key::H,
         "m" => Key::M,
         "q" => Key::Q,

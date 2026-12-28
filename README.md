@@ -5,7 +5,9 @@ minute and somehow not turning. The dead at Saint Orsola hospital get back up, b
 something inside them is rebuilding them.
 
 Low-poly 3D with a retro filter and modern lighting. Every model, texture, sound and voice is
-made in code. Very gory, with sudden loud scares.
+made in code. Very gory, with sudden loud scares. Bodies fall under their own weight.
+
+Look, animation, combat and sound rules are in [docs/design.md](docs/design.md).
 
 ## Run
 
@@ -35,6 +37,7 @@ The game has a prologue, six chapters, four bosses, a pursuer, seven choices and
 | Right mouse or Alt | Aim |
 | Left mouse or Space | Fire (wilder when not aiming); swing with the knife out |
 | R | Reload |
+| X | Quick knife cut, whatever is in hand |
 | 1 to 5 | Knife, pistol, shotgun, magnum, flame launcher |
 | E | Take, read, open, board, finish a downed body, shove a staggered one |
 | Q | Turn around |
@@ -64,7 +67,7 @@ or Assisted difficulty.
 
 Scene names: menu, difficulty, prologue, card:N, chapter:N, safe:N (chapters 1 to 6), kind:N,
 down:N, sit:N (monsters), scene:N (story scenes), ending:N, fight, gore, window, strongbox,
-case, box, file, settings, pause, death.
+case, box, file, settings, pause, death, feet:N (look down; 1 mid-kick).
 
 The save is kept in `~/Library/Application Support/necrosis/save.json` on macOS.
 

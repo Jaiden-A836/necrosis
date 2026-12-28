@@ -114,6 +114,17 @@ pub struct Pose {
     pub leg_gone: [bool; 2],
     /// Grafts showing: each still alive or already burst.
     pub grafts: [Option<bool>; 3],
+    /// An attack: winding up below one half, striking at it, recovering after.
+    pub act: f32,
+    /// Fresh from a hit, 1 falling to 0, and which side it came from.
+    pub flinch: f32,
+    pub flinch_side: f32,
+    /// Hunting: arms out, jaw open, eyes lit.
+    pub menace: bool,
+    /// Picks the gait, the limp and the way it swings.
+    pub variant: u32,
+    /// Lies on its face rather than its back.
+    pub prone: bool,
 }
 
 impl Pose {
@@ -129,6 +140,12 @@ impl Pose {
             arm_gone: [false; 2],
             leg_gone: [false; 2],
             grafts: [None; 3],
+            act: 0.0,
+            flinch: 0.0,
+            flinch_side: 0.0,
+            menace: false,
+            variant: 0,
+            prone: false,
         }
     }
 }
@@ -188,7 +205,7 @@ fn upright(rig: &mut Rig, look: &Look, pose: &Pose) {
     let fall = if flat { 1.0 } else { pose.fall };
     // Fallen bodies turn about the hips and settle on the floor.
     if fall > 0.0 {
-        let face = if pose.stance == Stance::Crawl {
+        let face = if pose.stance == Stance::Crawl || pose.prone {
             -1.0
         } else {
             1.0
@@ -198,34 +215,73 @@ fn upright(rig: &mut Rig, look: &Look, pose: &Pose) {
             * Mat4::from_rotation_x(face * fall * std::f32::consts::FRAC_PI_2)
             * Mat4::from_translation(v(0.0, -0.95 * look.scale, 0.0));
     }
+    let turned = !look.alive;
+    let sick = f32::from(turned);
+    let seed = pose.variant as f32 * 1.7;
     let bob = if stride > 0.0 && !flat {
         (t * 2.0).sin().abs() * 0.03
     } else {
         (t * 0.6).sin() * 0.006
     };
-    let (mut hip_y, mut lean) = (0.95 + bob, 0.10);
+    // One leg is bad: the hips drop onto it and the whole body rolls.
+    let bad = (pose.variant % 2) as usize;
+    let weight = (t + bad as f32 * std::f32::consts::PI).sin().max(0.0);
+    let limp = if turned && pose.stance == Stance::Walk {
+        weight * 0.06
+    } else {
+        0.0
+    };
+    let roll = if turned && stride > 0.0 && !flat {
+        (t + seed).sin() * 0.05 + limp * if bad == 0 { -1.0 } else { 1.0 }
+    } else {
+        (t * 0.9 + seed).sin() * 0.018 * sick
+    };
+    // Drawn back to strike, then thrown forward.
+    let (wind, hit) = strike(pose);
+    let (mut hip_y, mut lean) = (0.95 + bob - limp, 0.10 + 0.12 * sick);
     match pose.stance {
         Stance::Sit => (hip_y, lean) = (0.16, -0.05),
         Stance::Kneel => (hip_y, lean) = (0.45, 0.55),
-        Stance::Run => lean = 0.32,
-        Stance::Attack => lean = 0.36,
-        Stance::Reel => lean = -0.28,
+        Stance::Run => lean = 0.46,
+        Stance::Attack => {
+            lean = 0.25 - wind * 0.45 + hit * 0.50;
+            hip_y -= hit * 0.09;
+        }
+        Stance::Reel => lean = -0.34,
         _ => {}
     }
-    let pelvis = v(0.0, hip_y, 0.0);
-    let chest = pelvis + v(pose.twitch * 0.04, 0.50 - lean * 0.12, -lean * 0.45);
+    lean -= pose.flinch * 0.45;
+    let lunge = if pose.stance == Stance::Attack {
+        hit * 0.24 - wind * 0.07
+    } else {
+        0.0
+    };
+    let pelvis = v(roll * 0.5, hip_y, -lunge * 0.5);
+    let heave = (t * 2.1 + seed).sin() * 0.014 * sick;
+    let chest = pelvis
+        + v(
+            pose.twitch * 0.04 + roll + pose.flinch * pose.flinch_side * 0.14,
+            0.50 - lean.abs() * 0.12 + heave,
+            -lean * 0.45 - lunge * 0.5,
+        );
     let neck = chest + v(0.0, 0.11, -lean * 0.1);
-    // The turned let their heads loll forward and to one side.
+    // The turned let their heads loll, then snap them over without warning.
+    let snap = ((t * 1.3 + seed).sin() * (t * 3.7 + seed).sin()).powi(7) * sick;
     let (loll, droop) = if look.alive {
         (0.0, 0.0)
     } else {
-        (0.045, 0.02)
+        let side = if pose.variant.is_multiple_of(3) {
+            -0.055
+        } else {
+            0.045
+        };
+        (side + snap * 0.16, 0.035)
     };
     let head_at = neck
         + v(
-            loll + pose.twitch * 0.07,
-            0.17 - droop,
-            -0.04 - droop - lean * 0.08,
+            loll + pose.twitch * 0.07 + pose.flinch * pose.flinch_side * 0.10,
+            0.17 - droop - snap.abs() * 0.04 + wind * 0.03,
+            -0.04 - droop - lean * 0.12 + pose.flinch * 0.14 - hit * 0.06,
         );
     let waist = pelvis.lerp(chest, 0.42);
     rig.add(
@@ -323,7 +379,14 @@ fn upright(rig: &mut Rig, look: &Look, pose: &Pose) {
                 rig.add(Part::Graft(0), mid, tip, 0.028, 0.006, raw);
             }
         } else {
-            face(rig, look, head_at, pose.stance == Stance::Attack);
+            let gape = if pose.stance == Stance::Attack {
+                0.03 + wind * 0.03 + hit * 0.01
+            } else if pose.menace {
+                0.030 + (t * 5.0 + seed).sin().abs() * 0.018
+            } else {
+                0.012 + pose.flinch * 0.03
+            };
+            face(rig, look, head_at, gape, pose.menace);
             if look.hair {
                 let hair = Skin::new(Tex::Hair, [1.0; 3]).span(0.3);
                 rig.add(
@@ -369,9 +432,10 @@ fn upright(rig: &mut Rig, look: &Look, pose: &Pose) {
         } else {
             let swing = -phase.sin() * stride * 0.45;
             let (elbow, hand) = match pose.stance {
-                Stance::Attack => (
-                    shoulder + v(x * 0.05, -0.06, -0.27 * long),
-                    shoulder + v(-x * 0.05, 0.02, -0.55 * long),
+                Stance::Attack => attack_arm(pose, side, shoulder, x, long),
+                Stance::Reel => (
+                    shoulder + v(x * 0.20, -0.12, 0.08),
+                    shoulder + v(x * 0.34, 0.04 + (t * 9.0 + x).sin() * 0.08, -0.06),
                 ),
                 Stance::Sit => (
                     shoulder + v(x * 0.08, -0.29, 0.02),
@@ -397,10 +461,19 @@ fn upright(rig: &mut Rig, look: &Look, pose: &Pose) {
                     shoulder + v(x * 0.03, -0.24, -0.14),
                     shoulder + v(-x * 0.08, -0.40, -0.36 + (t * 5.0 + x).sin() * 0.05),
                 ),
+                // Flailing, hands thrown out ahead of itself.
                 Stance::Run => (
-                    shoulder + v(x * 0.08, -0.22, swing - 0.12),
-                    shoulder + v(x * 0.04, -0.22, swing - 0.40),
+                    shoulder + v(x * 0.13, -0.17 + swing * 0.3, swing * 1.4 - 0.12),
+                    shoulder + v(x * 0.09, -0.08 - swing * 0.6, swing * 1.8 - 0.42),
                 ),
+                _ if pose.menace && !look.alive && (pose.variant % 3 != 1 || side == 1) => {
+                    // Reaching, clawing at the air.
+                    let claw = (t * 2.4 + side as f32 * 2.0 + seed).sin() * 0.09;
+                    (
+                        shoulder + v(x * 0.11, -0.14, -0.22 * long),
+                        shoulder + v(x * 0.01, -0.07 + claw, (-0.50 - claw * 0.6) * long),
+                    )
+                }
                 _ => {
                     // One arm hangs, the other reaches a little.
                     let reach = if side == 1 && pose.stance == Stance::Walk {
@@ -429,17 +502,19 @@ fn upright(rig: &mut Rig, look: &Look, pose: &Pose) {
             rig.add(part, hand, palm, 0.034 * fat, 0.030 * fat, look.skin);
             // Fingers, hooked into claws once turned.
             let across = toward.cross(Vec3::Z).normalize_or(Vec3::X);
-            let hook = if look.alive { 0.008 } else { 0.030 };
+            let hook = if look.alive { 0.008 } else { 0.040 };
+            let claw = if look.alive { 0.065 } else { 0.105 };
             for k in [-1.0, 0.0, 1.0] {
                 let root = palm + across * k * 0.020 * fat;
-                let tip = root + (toward * 0.065 + Vec3::NEG_Z * hook + across * k * 0.010) * fat;
+                let spread = if look.alive { 0.010 } else { 0.028 };
+                let tip = root + (toward * claw + Vec3::NEG_Z * hook + across * k * spread) * fat;
                 rig.add(
                     part,
                     root,
                     tip,
                     0.012 * fat,
-                    0.004 * fat,
-                    look.skin.shade(0.85),
+                    0.003 * fat,
+                    look.skin.shade(if look.alive { 0.85 } else { 0.45 }),
                 );
             }
             if look.blades {
@@ -456,8 +531,23 @@ fn upright(rig: &mut Rig, look: &Look, pose: &Pose) {
         }
         // Legs.
         let hip = pelvis + v(x * 0.095 * g, -0.03, 0.0);
-        let s = phase.sin() * stride;
-        let up = phase.cos().max(0.0) * lift;
+        let drag = if turned && side == bad && pose.stance == Stance::Walk {
+            0.35
+        } else {
+            1.0
+        };
+        let step = if pose.stance == Stance::Attack {
+            // A lunging step on the strike.
+            if side == bad {
+                -0.06
+            } else {
+                0.30 * hit
+            }
+        } else {
+            0.0
+        };
+        let s = phase.sin() * stride - step;
+        let up = phase.cos().max(0.0) * lift * drag * drag;
         let (knee, foot) = match pose.stance {
             Stance::Sit => (v(x * 0.15, 0.20, -0.42), v(x * 0.19, 0.07, -0.84)),
             Stance::Kneel => (v(x * 0.14, 0.09, -0.22), v(x * 0.14, 0.08, 0.24)),
@@ -498,10 +588,81 @@ fn upright(rig: &mut Rig, look: &Look, pose: &Pose) {
         chest + v(-0.08, 0.10, 0.16),
     ];
     grafts(rig, pose, spots);
+    // Ribs showing through where something fed on it.
+    if turned && !look.armour && pose.variant % 3 != 1 {
+        let side = if bad == 0 { -1.0 } else { 1.0 };
+        let gore = Skin::new(Tex::Muscle, [0.7, 0.3, 0.28])
+            .gloss(0.6)
+            .span(0.2);
+        let bone = Skin::new(Tex::Plain, [0.22, 0.18, 0.13]);
+        let mid = pelvis.lerp(chest, 0.62) + v(side * 0.06 * g, 0.0, -0.12 * g);
+        rig.add(
+            Part::Torso,
+            mid - v(0.0, 0.07, 0.0),
+            mid + v(0.0, 0.07, 0.0),
+            0.055 * g,
+            0.050 * g,
+            gore,
+        );
+        for k in 0..3 {
+            let y = v(0.0, (k as f32 - 1.0) * 0.045, -0.052 * g);
+            rig.add(
+                Part::Torso,
+                mid + y - v(0.045, 0.0, 0.0),
+                mid + y + v(0.045, -0.012, 0.0),
+                0.006,
+                0.004,
+                bone,
+            );
+        }
+    }
+}
+
+/// How far an attack is drawn back and how far it has landed, each 0 to 1.
+fn strike(pose: &Pose) -> (f32, f32) {
+    if pose.stance != Stance::Attack {
+        return (0.0, 0.0);
+    }
+    let a = pose.act;
+    let wind = if a < 0.4 {
+        (a / 0.4).powf(0.6)
+    } else {
+        (1.0 - (a - 0.4) / 0.1).max(0.0)
+    };
+    let hit = if a < 0.4 {
+        0.0
+    } else if a < 0.52 {
+        (a - 0.4) / 0.12
+    } else {
+        (1.0 - (a - 0.65) / 0.35).clamp(0.0, 1.0)
+    };
+    (wind, hit)
+}
+
+/// Either both claws brought down from overhead, or one wide swipe.
+fn attack_arm(pose: &Pose, side: usize, shoulder: Vec3, x: f32, long: f32) -> (Vec3, Vec3) {
+    let (wind, hit) = strike(pose);
+    let rest = (v(x * 0.10, -0.16, -0.20), v(x * 0.04, -0.14, -0.46));
+    let swiping = !pose.variant.is_multiple_of(2);
+    let (back, through) = if swiping && side == 1 {
+        (
+            (v(0.34, 0.02, 0.10), v(0.52, 0.22, 0.12)),
+            (v(-0.06, -0.06, -0.34), v(-0.46, -0.20, -0.42)),
+        )
+    } else if swiping {
+        (rest, (v(-0.10, -0.10, -0.26), v(-0.02, -0.02, -0.52)))
+    } else {
+        (
+            (v(x * 0.20, 0.20, 0.02), v(x * 0.14, 0.48, 0.08)),
+            (v(x * 0.06, -0.12, -0.32), v(-x * 0.08, -0.34, -0.56)),
+        )
+    };
+    let at = |r: Vec3, b: Vec3, t: Vec3| shoulder + r.lerp(b, wind).lerp(t, hit) * long;
+    (at(rest.0, back.0, through.0), at(rest.1, back.1, through.1))
 }
 
 /// Skull, sunken eyes, nose and a torn mouth full of teeth.
-fn face(rig: &mut Rig, look: &Look, at: Vec3, biting: bool) {
+fn face(rig: &mut Rig, look: &Look, at: Vec3, gape: f32, menace: bool) {
     let head = Part::Head;
     let skin = look.skin;
     rig.add(
@@ -542,15 +703,19 @@ fn face(rig: &mut Rig, look: &Look, at: Vec3, biting: bool) {
         return;
     }
     let hollow = Skin::new(Tex::Plain, [0.012, 0.004, 0.004]);
-    let pupil = Skin::new(Tex::Plain, [1.0, 0.78, 0.35]).glow(0.7);
+    let pupil = if menace {
+        Skin::new(Tex::Plain, [1.0, 0.16, 0.06]).glow(3.2)
+    } else {
+        Skin::new(Tex::Plain, [1.0, 0.78, 0.35]).glow(0.9)
+    };
     for x in [-0.036, 0.036] {
         let socket = at + v(x, 0.012, -0.084);
         rig.add(
             head,
             socket,
             socket + v(0.0, 0.0, -0.006),
-            0.021,
-            0.019,
+            0.029,
+            0.026,
             hollow,
         );
         if look.eyes {
@@ -562,7 +727,15 @@ fn face(rig: &mut Rig, look: &Look, at: Vec3, biting: bool) {
         .gloss(0.95)
         .span(0.15);
     let tooth = Skin::new(Tex::Plain, [0.62, 0.55, 0.38]).gloss(0.6);
-    let gape = if biting { 0.040 } else { 0.014 };
+    // The jaw hangs below the mouth and works with it.
+    rig.add(
+        head,
+        at + v(0.0, -0.055, -0.02),
+        at + v(0.0, -0.085 - gape, -0.075),
+        0.045,
+        0.024,
+        look.skin.shade(0.75),
+    );
     let mouth = at + v(0.0, -0.052, -0.078);
     rig.add(
         head,
@@ -663,10 +836,13 @@ fn quad(rig: &mut Rig, look: &Look, pose: &Pose) {
     let t = pose.phase;
     let down = pose.fall.max(f32::from(pose.stance == Stance::Lie));
     let y = 0.52 - 0.40 * down;
-    let lunge = if pose.stance == Stance::Attack {
-        0.18
+    let (wind, hit) = strike(pose);
+    let lunge = hit * 0.30 - wind * 0.12;
+    // A gallop heaves the back; standing, it breathes hard.
+    let y = y + if pose.stance == Stance::Run {
+        (t * 2.0).sin() * 0.07
     } else {
-        0.0
+        (t * 2.4).sin() * 0.012 * (1.0 - down)
     };
     let rear = v(0.0, y, 0.32);
     let front = v(0.0, y + 0.03 + lunge, -0.28 - lunge);
@@ -687,7 +863,17 @@ fn quad(rig: &mut Rig, look: &Look, pose: &Pose) {
         0.09,
         ribs,
     );
-    let head = front + v(0.0, 0.14 - down * 0.14, -0.22);
+    let snarl = if pose.menace {
+        (t * 6.0).sin().abs() * 0.05
+    } else {
+        0.0
+    };
+    let head = front
+        + v(
+            pose.flinch * pose.flinch_side * 0.1,
+            0.14 - down * 0.14 - f32::from(pose.menace) * 0.07,
+            -0.22 + pose.flinch * 0.12,
+        );
     if !pose.head_gone {
         rig.add(Part::Torso, front, head, 0.11, 0.08, look.skin);
         if look.bloomed {
@@ -723,7 +909,31 @@ fn quad(rig: &mut Rig, look: &Look, pose: &Pose) {
                 0.045,
                 look.skin,
             );
-            let eye = Skin::new(Tex::Plain, [0.9, 0.7, 0.3]).glow(0.6);
+            // The lower jaw, snapping.
+            rig.add(
+                Part::Head,
+                head + v(0.0, -0.05, -0.04),
+                head + v(0.0, -0.10 - snarl - hit * 0.08, -0.21),
+                0.055,
+                0.022,
+                look.skin.shade(0.7),
+            );
+            let tooth = Skin::new(Tex::Plain, [0.62, 0.55, 0.38]).gloss(0.6);
+            for x in [-0.03, 0.03] {
+                rig.add(
+                    Part::Head,
+                    head + v(x, -0.07, -0.20),
+                    head + v(x, -0.13, -0.21),
+                    0.009,
+                    0.002,
+                    tooth,
+                );
+            }
+            let eye = if pose.menace {
+                Skin::new(Tex::Plain, [1.0, 0.2, 0.08]).glow(3.0)
+            } else {
+                Skin::new(Tex::Plain, [0.9, 0.7, 0.3]).glow(0.6)
+            };
             for x in [-0.055, 0.055] {
                 rig.add(
                     Part::Head,
@@ -1124,7 +1334,8 @@ pub fn draw(segments: &[Segment], out: &mut Mesh) {
         } else {
             5
         };
-        out.loft(&rings, sides, s.skin);
+        // Wet flesh, not lacquer: full gloss turns bodies into white plastic.
+        out.loft(&rings, sides, s.skin.gloss(s.skin.gloss * 0.55));
     }
 }
 

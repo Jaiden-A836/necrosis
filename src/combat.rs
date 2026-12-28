@@ -74,7 +74,7 @@ impl Weapon {
                 }
             };
         let mut s = match self {
-            Weapon::Knife => base(14.0, 1, 0.0, 1.9, 0.5, 0.0, 0, None, 0.0, 14.0, 0.1),
+            Weapon::Knife => base(20.0, 1, 0.0, 1.9, 0.55, 0.0, 0, None, 0.0, 22.0, 0.1),
             Weapon::Pistol => base(
                 24.0,
                 1,

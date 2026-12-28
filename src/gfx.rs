@@ -21,6 +21,7 @@ pub enum Key {
     R,
     S,
     W,
+    X,
     Key1,
     Key2,
     Key3,
