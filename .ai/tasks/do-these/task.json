@@ -1,0 +1,69 @@
+{
+ "slug": "do-these",
+ "title": "Do these",
+ "goal": "I want you to do these:\n\n1. Inside the game/elvels certain things dont render proply\n2. aniamtions are lacking a lot, non of the enemies and such feel like scary monsters\n3. There could be even more VFX\n4. It's too easy to kill any mosnters (in RE3/4/2 it's a lot harder)\n5. There is no in-game knife, hitting feels wierd. There's just a lot of issues and it need to be polished, some SFX sounds odd (such as oud dirpping noises out of nowhere)",
+ "status": "active",
+ "created": 1798416715.686638,
+ "source": "prompt",
+ "next_id": 6,
+ "steps": [
+  {
+   "id": 1,
+   "text": "Inside the game/elvels certain things dont render proply",
+   "state": "todo",
+   "draft": true,
+   "checks": {},
+   "result": null
+  },
+  {
+   "id": 2,
+   "text": "Aniamtions are lacking a lot, non of the enemies and such feel like scary monsters",
+   "state": "todo",
+   "draft": true,
+   "checks": {},
+   "result": null
+  },
+  {
+   "id": 3,
+   "text": "There could be even more VFX",
+   "state": "todo",
+   "draft": true,
+   "checks": {},
+   "result": null
+  },
+  {
+   "id": 4,
+   "text": "It's too easy to kill any mosnters (in RE3/4/2 it's a lot harder)",
+   "state": "todo",
+   "draft": true,
+   "checks": {},
+   "result": null
+  },
+  {
+   "id": 5,
+   "text": "There is no in-game knife, hitting feels wierd. There's just a lot of issues and it need to be polished, some SFX sounds odd (such as oud dirpping noises out of nowhere)",
+   "state": "todo",
+   "draft": true,
+   "checks": {},
+   "result": null
+  }
+ ],
+ "notes": [],
+ "log": [
+  {
+   "at": 1798417013.8261352,
+   "text": "prompt: OH something to tweak: decals and blood and feedback from combat needs to be greatly fixed (combat sucks. This is a side note that i forgot "
+  },
+  {
+   "at": 1798417122.444727,
+   "text": "prompt: <task-notification> <task-id>bv4zq53h7</task-id> <tool-use-id>toolu_01UKFW9PvouN9Trg14pNpdsQ</tool-use-id> <output-file>/private/tmp/claude-"
+  },
+  {
+   "at": 1798417494.3453429,
+   "text": "prompt: slight thign I forgot to mention: when blood gets on player model, it covers it 100% in blood and neds up looking like red skin, I also noti"
+  }
+ ],
+ "touched": [],
+ "start_head": "ed9edbc2462b2eb2f41a41260e985b4d457bc680",
+ "updated": 1798417494.345481
+}
