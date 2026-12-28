@@ -28,7 +28,7 @@ fn vertex(in: In) -> Out {
 }
 
 fn height(uv: vec2f, layer: u32, dx: vec2f, dy: vec2f) -> f32 {
-    let c = textureSampleGrad(paint, texels, uv, layer, dx, dy).rgb;
+    let c = textureSampleGrad(paint, texels, uv, layer & 255u, dx, dy).rgb;
     return dot(c, vec3f(0.3, 0.6, 0.1));
 }
 
@@ -104,13 +104,21 @@ fn lit(in: Out, base: vec3f, gloss: f32, n: vec3f) -> vec3f {
 fn solid(in: Out) -> @location(0) vec4f {
     let dx = dpdx(in.uv);
     let dy = dpdy(in.uv);
-    let c = textureSampleGrad(paint, texels, in.uv, in.layer, dx, dy);
+    let c = textureSampleGrad(paint, texels, in.uv, in.layer & 255u, dx, dy);
+    // Marks are left for the blended pass.
+    if (in.layer & 256u) != 0u {
+        discard;
+    }
     let n = relief(in, normalize(in.normal), dx, dy);
     return vec4f(lit(in, c.rgb * in.tint, in.gloss * c.a, n), 1.0);
 }
 
 @fragment
 fn stain(in: Out) -> @location(0) vec4f {
-    let c = textureSample(paint, texels, in.uv, in.layer);
-    return vec4f(lit(in, c.rgb * in.tint, in.gloss, normalize(in.normal)), c.a);
+    let c = textureSample(paint, texels, in.uv, in.layer & 255u);
+    if (in.layer & 256u) == 0u {
+        discard;
+    }
+    // Wet, but not a mirror: a full highlight would turn blood white.
+    return vec4f(lit(in, c.rgb * in.tint, in.gloss * 0.45, normalize(in.normal)), c.a);
 }
